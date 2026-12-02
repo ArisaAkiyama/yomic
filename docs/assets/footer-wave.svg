@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 120" width="1200" height="120" role="img" aria-label="Yomic v2 Footer Wave">
+  <defs>
+    <linearGradient id="yomicFooterGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00AAFF" />
+      <stop offset="50%" stop-color="#007BFF" />
+      <stop offset="100%" stop-color="#0052CC" />
+    </linearGradient>
+    <linearGradient id="yomicFooterOverlay" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.16" />
+    </linearGradient>
+  </defs>
+
+  <path d="M0,56 C210,8 410,94 630,48 C850,2 1030,82 1200,34 L1200,120 L0,120 Z" fill="url(#yomicFooterGrad)" />
+  <path d="M0,74 C220,26 430,104 650,62 C870,20 1050,88 1200,52 L1200,120 L0,120 Z" fill="url(#yomicFooterOverlay)" />
+</svg>

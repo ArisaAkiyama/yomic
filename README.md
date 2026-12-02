@@ -1,4 +1,4 @@
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0052CC,100:00AAFF&height=200&section=header&text=Yomic%20v2&fontSize=76&fontColor=fff&animation=fadeIn&fontAlignY=38&desc=Modern%20Desktop%20Manga,%20Manhwa%20%26%20Webtoon%20Reader&descAlignY=60&descSize=20" width="100%"/>
+<img src="./docs/assets/header-banner.svg" alt="Yomic v2 — Modern Desktop Manga, Manhwa &amp; Webtoon Reader" width="100%"/>
 
 <div align="center">
 
@@ -258,4 +258,4 @@ Yomic does not host, own, or distribute any comic content. All manga, manhwa, ma
 
 Distributed under the **MIT License**. See [LICENSE](./LICENSE) for more information.
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:00AAFF,100:0052CC&height=120&section=footer" width="100%"/>
+<img src="./docs/assets/footer-wave.svg" alt="Yomic v2 Footer" width="100%"/>

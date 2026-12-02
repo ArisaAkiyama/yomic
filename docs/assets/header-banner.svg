@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" width="1200" height="220" role="img" aria-label="Yomic v2 - Modern Desktop Manga, Manhwa &amp; Webtoon Reader">
+  <defs>
+    <linearGradient id="yomicHeaderGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0052CC" />
+      <stop offset="55%" stop-color="#007BFF" />
+      <stop offset="100%" stop-color="#00AAFF" />
+    </linearGradient>
+    <linearGradient id="yomicWaveOverlay" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
+    </linearGradient>
+  </defs>
+
+  <!-- Main Waving Ocean Banner -->
+  <path d="M0,0 L1200,0 L1200,152 C1020,218 820,126 600,168 C380,210 190,132 0,176 Z" fill="url(#yomicHeaderGrad)" />
+  <!-- Subtle Secondary Wave Depth Layer -->
+  <path d="M0,0 L1200,0 L1200,136 C990,192 780,108 560,150 C340,192 170,124 0,162 Z" fill="url(#yomicWaveOverlay)" />
+
+  <!-- Title & Subtitle -->
+  <text x="600" y="96" text-anchor="middle" fill="#FFFFFF" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="68" font-weight="800" letter-spacing="-1.2">Yomic v2</text>
+  <text x="600" y="138" text-anchor="middle" fill="#EAF6FF" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="500" letter-spacing="0.2">Modern Desktop Manga, Manhwa &amp; Webtoon Reader</text>
+</svg>
