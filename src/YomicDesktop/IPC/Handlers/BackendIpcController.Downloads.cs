@@ -104,8 +104,16 @@ namespace YomicDesktop.IPC
                 string sizeText;
                 if (mappedStatus == "completed")
                 {
-                    long bytes = DownloadPathService.GetDownloadedChapterSizeBytes(req.Manga, req.Chapter);
-                    sizeText = bytes > 0 ? FormatBytes(bytes) : "Tersimpan";
+                    if (req.SizeBytes == 0)
+                    {
+                        long measured = DownloadPathService.GetDownloadedChapterSizeBytes(req.Manga, req.Chapter);
+                        req.SizeBytes = measured > 0 ? measured : -1;
+                    }
+                    sizeText = req.SizeBytes > 0 ? FormatBytes(req.SizeBytes) : "Tersimpan";
+                }
+                else if (mappedStatus == "error" && !string.IsNullOrWhiteSpace(req.ErrorMessage))
+                {
+                    sizeText = req.ErrorMessage;
                 }
                 else
                 {
@@ -256,6 +264,24 @@ namespace YomicDesktop.IPC
         private List<DownloadQueueDto> HandleClearCompletedDownloads()
         {
             DownloadService.ClearCompleted();
+            return GetDownloadsQueueList();
+        }
+
+        private List<DownloadQueueDto> HandleRetryDownload(string id)
+        {
+            var req = DownloadService.AllDownloads.FirstOrDefault(r =>
+                MakeDownloadQueueItemId(r.Manga?.Source ?? 0, r.Chapter.Url) == id ||
+                $"dl-{ComputeShortHash(r.Chapter.Url)}" == id);
+            if (req != null)
+            {
+                DownloadService.RetryFailed(req);
+            }
+            return GetDownloadsQueueList();
+        }
+
+        private List<DownloadQueueDto> HandleRetryAllDownloads()
+        {
+            DownloadService.RetryAllFailed();
             return GetDownloadsQueueList();
         }
 

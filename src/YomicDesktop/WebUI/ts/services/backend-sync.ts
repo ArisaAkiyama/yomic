@@ -4,7 +4,14 @@
 
 import type { YomicApp } from '../app.js';
 import { applyStaticDomTranslations } from '../i18n.js';
-import { AppBootstrapPayload, CategoryItem, DownloadQueueItem, ExtensionItem, MangaItem } from '../types.js';
+import {
+  AppBootstrapPayload,
+  CategoryItem,
+  DownloadQueueItem,
+  ExtensionItem,
+  MangaItem,
+  NetworkStatusPayload
+} from '../types.js';
 import { updateDownloadsProgressInPlace } from '../views/downloads.js';
 import { updateDetailChapterDownloadsInPlace } from '../views/manga-detail.js';
 import { updateAppUpdateOverlayProgress } from '../views/settings.js';
@@ -190,6 +197,13 @@ export function bindBackendEvents(this: YomicApp): void {
       }
     }
   );
+  this.bridge.on<NetworkStatusPayload>('event:network-status', (ev) => {
+    if (!ev || typeof ev.isOnline !== 'boolean') return;
+    if (typeof ev.isOfflineMode === 'boolean') {
+      this.settings.isOfflineMode = ev.isOfflineMode;
+    }
+    this.applyNetworkStatus(ev.isOnline, true);
+  });
   this.bridge.on<{
     isUpdateAvailable: boolean;
     currentVersion: string;
@@ -301,18 +315,30 @@ export function hydrateInitialState(this: YomicApp): void {
   }
 }
 
+let persistCacheTimer: number | null = null;
+
 export function persistLocalCache(this: YomicApp): void {
-  try {
-    const payload: AppBootstrapPayload = {
-      mangaList: this.mangaList,
-      categories: this.categories,
-      extensions: this.extensions,
-      activityUpdates: this.activityUpdates,
-      downloads: this.downloads,
-      settings: this.settings
-    };
-    localStorage.setItem('yomic_bootstrap_cache', JSON.stringify(payload));
-  } catch { }
+  if (persistCacheTimer !== null) {
+    window.clearTimeout(persistCacheTimer);
+  }
+  persistCacheTimer = window.setTimeout(() => {
+    persistCacheTimer = null;
+    try {
+      // Persist slim library/history metadata (strip full chapters[] arrays so cache stays well under 5 MB quota)
+      const slimMangaList = this.mangaList
+        .filter((m) => m.inLibrary || (m.lastViewedEpoch ?? 0) > 0)
+        .map((m) => ({ ...m, chapters: [] }));
+      const payload: AppBootstrapPayload = {
+        mangaList: slimMangaList,
+        categories: this.categories,
+        extensions: this.extensions,
+        activityUpdates: this.activityUpdates.slice(0, 60),
+        downloads: this.downloads.slice(0, 100),
+        settings: this.settings
+      };
+      localStorage.setItem('yomic_bootstrap_cache', JSON.stringify(payload));
+    } catch { }
+  }, 350);
 }
 
 export async function bootstrapFromBackend(this: YomicApp): Promise<void> {
@@ -356,6 +382,9 @@ export async function bootstrapFromBackend(this: YomicApp): Promise<void> {
       this.applyBackendAnnouncements(data.announcements, data.hasUnreadAnnouncements);
     } else if (typeof data.hasUnreadAnnouncements === 'boolean') {
       document.getElementById('announcementUnreadDot')?.classList.toggle('hidden', !data.hasUnreadAnnouncements);
+    }
+    if (typeof data.isOnline === 'boolean') {
+      this.applyNetworkStatus(data.isOnline, false);
     }
     this.removedHistoryIds.clear();
     this.updateSidebarCounters();

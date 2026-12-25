@@ -279,13 +279,29 @@ namespace Yomic.Core.Services
                         MangaDbContext.ResetColumnCheck();
                     }
 
-                    // 3. Replace settings.json safely with rollback protection
+                    // 3. Replace settings.json safely with rollback protection (preserve local MAL credentials if backup was sanitized)
                     if (hasSettingsEntry)
                     {
                         if (File.Exists(_settingsPath))
                         {
                             rollbackSettingsPath = _settingsPath + $".pre_restore_{Guid.NewGuid():N}.bak";
                             File.Copy(_settingsPath, rollbackSettingsPath, overwrite: true);
+                            try
+                            {
+                                var localNode = JsonNode.Parse(File.ReadAllText(_settingsPath)) as JsonObject;
+                                var stagedNode = JsonNode.Parse(File.ReadAllText(stagedSettingsPath)) as JsonObject;
+                                if (localNode != null && stagedNode != null &&
+                                    string.IsNullOrWhiteSpace(stagedNode["MalAccessToken"]?.ToString()) &&
+                                    !string.IsNullOrWhiteSpace(localNode["MalAccessToken"]?.ToString()))
+                                {
+                                    stagedNode["MalAccessToken"] = localNode["MalAccessToken"]?.DeepClone();
+                                    stagedNode["MalRefreshToken"] = localNode["MalRefreshToken"]?.DeepClone();
+                                    stagedNode["MalTokenExpiresAt"] = localNode["MalTokenExpiresAt"]?.DeepClone();
+                                    stagedNode["MalUsername"] = localNode["MalUsername"]?.DeepClone();
+                                    File.WriteAllText(stagedSettingsPath, stagedNode.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                                }
+                            }
+                            catch { }
                         }
                         File.Copy(stagedSettingsPath, _settingsPath, overwrite: true);
                     }

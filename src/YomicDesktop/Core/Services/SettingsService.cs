@@ -129,6 +129,13 @@ namespace Yomic.Core.Services
         public string LastReadAnnouncementId { get; set; } = "";
         public string CustomHotkeysJson { get; set; } = "";
 
+        // Persisted desktop window bounds (NaN = unset)
+        public double WindowLeft { get; set; } = double.NaN;
+        public double WindowTop { get; set; } = double.NaN;
+        public double WindowWidth { get; set; } = double.NaN;
+        public double WindowHeight { get; set; } = double.NaN;
+        public bool WindowIsMaximized { get; set; } = false;
+
         public SettingsService()
             : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Yomic", "settings.json"))
         {
@@ -153,65 +160,78 @@ namespace Yomic.Core.Services
                 {
                     var json = File.ReadAllText(_settingsFilePath);
                     var settings = JsonSerializer.Deserialize<SettingsModel>(json);
-                    
                     if (settings != null)
                     {
-                        IsDarkMode = settings.IsDarkMode;
-                        IsOfflineMode = settings.IsOfflineMode;
-                        SecureScreen = settings.SecureScreen;
-                        UpdateOnStart = settings.UpdateOnStart;
-                        AutoUpdateIntervalHours = settings.AutoUpdateIntervalHours;
-                        CheckAppUpdateOnStart = settings.CheckAppUpdateOnStart;
-                        IsFirstRun = settings.IsFirstRun;
-                        LibrarySortMode = settings.LibrarySortMode;
-                        ShowNsfwSources = settings.ShowNsfwSources;
-                        DnsOverHttpsProvider = settings.DnsOverHttpsProvider;
-                        PreloadNextChapter = settings.PreloadNextChapter;
-                        MaxCacheSizeMb = settings.MaxCacheSizeMb;
-                        ReaderPerformanceMode = settings.ReaderPerformanceMode;
-                        EnableImageOptimization = settings.EnableImageOptimization;
-                        EnableAutoCropBorders = settings.EnableAutoCropBorders;
-                        MaxImageDimension = settings.MaxImageDimension >= 0 ? settings.MaxImageDimension : 2160;
-                        EnableImageSharpening = settings.EnableImageSharpening;
-                        UseSmartUpdate = settings.UseSmartUpdate;
-                        LibraryIsListView = settings.LibraryIsListView;
-                        AutoDownloadNextChapter = settings.AutoDownloadNextChapter;
-                        SkipFilteredChapters = settings.SkipFilteredChapters;
-                        SaveDownloadsAsCbz = settings.SaveDownloadsAsCbz;
-                        AutoDeleteAfterRead = settings.AutoDeleteAfterRead;
-                        DownloadSpeedMode = string.IsNullOrWhiteSpace(settings.DownloadSpeedMode) ? "fast" : settings.DownloadSpeedMode;
-                        LastBackupTime = settings.LastBackupTime ?? "";
-                        LastBackupSize = settings.LastBackupSize ?? "";
-                        MangaDexLanguage = settings.MangaDexLanguage ?? "en";
-                        DefaultReaderMode = settings.DefaultReaderMode;
-                        ReadingDirection = string.IsNullOrWhiteSpace(settings.ReadingDirection) ? "ltr" : settings.ReadingDirection;
-                        ReaderFitMode = string.IsNullOrWhiteSpace(settings.ReaderFitMode) ? "fit-width" : settings.ReaderFitMode;
-                        AutoDarkReader = settings.AutoDarkReader;
-                        ShowUnreadBadges = settings.ShowUnreadBadges;
-                        AutoSyncTracker = settings.AutoSyncTracker;
-                        AppLanguage = string.IsNullOrWhiteSpace(settings.AppLanguage) ? "id" : settings.AppLanguage;
-                        LastFeedbackDate = settings.LastFeedbackDate ?? "";
-                        FeedbackWebhookUrl = string.IsNullOrWhiteSpace(settings.FeedbackWebhookUrl) ||
-                                             settings.FeedbackWebhookUrl.Contains("AKfycby_qcMGyle2jYmxGmhf3j_L1VcYsyVcy8iBdxfnXzAf5zruVKttJ3FHe8w52XOUVNHi", StringComparison.OrdinalIgnoreCase) ||
-                                             settings.FeedbackWebhookUrl.Contains("AKfycbwuIPT0bwyrpQoIvcrEdyfnaDSSI98UjZSzFnd1EtzJUVIVW45RTmsPLHztJ5wGRf3tkg", StringComparison.OrdinalIgnoreCase)
-                            ? DefaultFeedbackWebhookUrl
-                            : settings.FeedbackWebhookUrl;
-                        MalAccessToken = UnprotectSecret(settings.MalAccessToken);
-                        MalRefreshToken = UnprotectSecret(settings.MalRefreshToken);
-                        MalTokenExpiresAt = settings.MalTokenExpiresAt;
-                        MalUsername = settings.MalUsername ?? "";
-                        LastReadAnnouncementId = settings.LastReadAnnouncementId ?? "";
-                        CustomHotkeysJson = settings.CustomHotkeysJson ?? "";
-                        if (settings.SourceStatusRefreshIntervalMinutes >= 0)
-                        {
-                            SourceStatusRefreshIntervalMinutes = settings.SourceStatusRefreshIntervalMinutes;
-                        }
+                        ApplyModel(settings, raiseEvents: true);
                     }
                 }
             }
             catch (Exception ex)
             {
                 LogService.Error("Settings", "Error loading settings", ex);
+            }
+        }
+
+        private void ApplyModel(SettingsModel settings, bool raiseEvents)
+        {
+            IsDarkMode = settings.IsDarkMode;
+            if (raiseEvents) IsOfflineMode = settings.IsOfflineMode; else _isOfflineMode = settings.IsOfflineMode;
+            SecureScreen = settings.SecureScreen;
+            UpdateOnStart = settings.UpdateOnStart;
+            AutoUpdateIntervalHours = settings.AutoUpdateIntervalHours;
+            CheckAppUpdateOnStart = settings.CheckAppUpdateOnStart;
+            IsFirstRun = settings.IsFirstRun;
+            LibrarySortMode = settings.LibrarySortMode;
+            if (raiseEvents) ShowNsfwSources = settings.ShowNsfwSources; else _showNsfwSources = settings.ShowNsfwSources;
+            DnsOverHttpsProvider = settings.DnsOverHttpsProvider;
+            PreloadNextChapter = settings.PreloadNextChapter;
+            MaxCacheSizeMb = settings.MaxCacheSizeMb;
+            ReaderPerformanceMode = settings.ReaderPerformanceMode;
+            EnableImageOptimization = settings.EnableImageOptimization;
+            EnableAutoCropBorders = settings.EnableAutoCropBorders;
+            MaxImageDimension = settings.MaxImageDimension >= 0 ? settings.MaxImageDimension : 2160;
+            EnableImageSharpening = settings.EnableImageSharpening;
+            UseSmartUpdate = settings.UseSmartUpdate;
+            LibraryIsListView = settings.LibraryIsListView;
+            AutoDownloadNextChapter = settings.AutoDownloadNextChapter;
+            SkipFilteredChapters = settings.SkipFilteredChapters;
+            SaveDownloadsAsCbz = settings.SaveDownloadsAsCbz;
+            AutoDeleteAfterRead = settings.AutoDeleteAfterRead;
+            var normalizedSpeed = string.Equals(settings.DownloadSpeedMode, "safe", StringComparison.OrdinalIgnoreCase) ? "safe"
+                : string.Equals(settings.DownloadSpeedMode, "max", StringComparison.OrdinalIgnoreCase) ? "max"
+                : "fast";
+            if (raiseEvents) DownloadSpeedMode = normalizedSpeed; else _downloadSpeedMode = normalizedSpeed;
+            LastBackupTime = settings.LastBackupTime ?? "";
+            LastBackupSize = settings.LastBackupSize ?? "";
+            MangaDexLanguage = settings.MangaDexLanguage ?? "en";
+            DefaultReaderMode = settings.DefaultReaderMode;
+            ReadingDirection = string.IsNullOrWhiteSpace(settings.ReadingDirection) ? "ltr" : settings.ReadingDirection;
+            ReaderFitMode = string.IsNullOrWhiteSpace(settings.ReaderFitMode) ? "fit-width" : settings.ReaderFitMode;
+            AutoDarkReader = settings.AutoDarkReader;
+            ShowUnreadBadges = settings.ShowUnreadBadges;
+            AutoSyncTracker = settings.AutoSyncTracker;
+            AppLanguage = string.IsNullOrWhiteSpace(settings.AppLanguage) ? "id" : settings.AppLanguage;
+            LastFeedbackDate = settings.LastFeedbackDate ?? "";
+            FeedbackWebhookUrl = string.IsNullOrWhiteSpace(settings.FeedbackWebhookUrl) ||
+                                 settings.FeedbackWebhookUrl.Contains("AKfycby_qcMGyle2jYmxGmhf3j_L1VcYsyVcy8iBdxfnXzAf5zruVKttJ3FHe8w52XOUVNHi", StringComparison.OrdinalIgnoreCase) ||
+                                 settings.FeedbackWebhookUrl.Contains("AKfycbwuIPT0bwyrpQoIvcrEdyfnaDSSI98UjZSzFnd1EtzJUVIVW45RTmsPLHztJ5wGRf3tkg", StringComparison.OrdinalIgnoreCase)
+                ? DefaultFeedbackWebhookUrl
+                : settings.FeedbackWebhookUrl;
+            MalAccessToken = UnprotectSecret(settings.MalAccessToken);
+            MalRefreshToken = UnprotectSecret(settings.MalRefreshToken);
+            MalTokenExpiresAt = settings.MalTokenExpiresAt;
+            MalUsername = settings.MalUsername ?? "";
+            LastReadAnnouncementId = settings.LastReadAnnouncementId ?? "";
+            CustomHotkeysJson = settings.CustomHotkeysJson ?? "";
+            WindowLeft = settings.WindowLeft ?? double.NaN;
+            WindowTop = settings.WindowTop ?? double.NaN;
+            WindowWidth = settings.WindowWidth ?? double.NaN;
+            WindowHeight = settings.WindowHeight ?? double.NaN;
+            WindowIsMaximized = settings.WindowIsMaximized;
+            if (settings.SourceStatusRefreshIntervalMinutes >= 0)
+            {
+                if (raiseEvents) SourceStatusRefreshIntervalMinutes = settings.SourceStatusRefreshIntervalMinutes;
+                else _sourceStatusRefreshIntervalMinutes = settings.SourceStatusRefreshIntervalMinutes;
             }
         }
 
@@ -256,59 +276,7 @@ namespace Yomic.Core.Services
                 var json = File.ReadAllText(_settingsFilePath);
                 var settings = JsonSerializer.Deserialize<SettingsModel>(json);
                 if (settings == null) return;
-
-                IsDarkMode = settings.IsDarkMode;
-                _isOfflineMode = settings.IsOfflineMode;
-                SecureScreen = settings.SecureScreen;
-                UpdateOnStart = settings.UpdateOnStart;
-                AutoUpdateIntervalHours = settings.AutoUpdateIntervalHours;
-                CheckAppUpdateOnStart = settings.CheckAppUpdateOnStart;
-                IsFirstRun = settings.IsFirstRun;
-                LibrarySortMode = settings.LibrarySortMode;
-                _showNsfwSources = settings.ShowNsfwSources;
-                DnsOverHttpsProvider = settings.DnsOverHttpsProvider;
-                PreloadNextChapter = settings.PreloadNextChapter;
-                MaxCacheSizeMb = settings.MaxCacheSizeMb;
-                ReaderPerformanceMode = settings.ReaderPerformanceMode;
-                EnableImageOptimization = settings.EnableImageOptimization;
-                EnableAutoCropBorders = settings.EnableAutoCropBorders;
-                MaxImageDimension = settings.MaxImageDimension >= 0 ? settings.MaxImageDimension : 2160;
-                EnableImageSharpening = settings.EnableImageSharpening;
-                UseSmartUpdate = settings.UseSmartUpdate;
-                LibraryIsListView = settings.LibraryIsListView;
-                AutoDownloadNextChapter = settings.AutoDownloadNextChapter;
-                SkipFilteredChapters = settings.SkipFilteredChapters;
-                SaveDownloadsAsCbz = settings.SaveDownloadsAsCbz;
-                AutoDeleteAfterRead = settings.AutoDeleteAfterRead;
-                _downloadSpeedMode = string.Equals(settings.DownloadSpeedMode, "safe", StringComparison.OrdinalIgnoreCase) ? "safe"
-                    : string.Equals(settings.DownloadSpeedMode, "max", StringComparison.OrdinalIgnoreCase) ? "max"
-                    : "fast";
-                LastBackupTime = settings.LastBackupTime ?? "";
-                LastBackupSize = settings.LastBackupSize ?? "";
-                MangaDexLanguage = settings.MangaDexLanguage ?? "en";
-                DefaultReaderMode = settings.DefaultReaderMode;
-                ReadingDirection = string.IsNullOrWhiteSpace(settings.ReadingDirection) ? "ltr" : settings.ReadingDirection;
-                ReaderFitMode = string.IsNullOrWhiteSpace(settings.ReaderFitMode) ? "fit-width" : settings.ReaderFitMode;
-                AutoDarkReader = settings.AutoDarkReader;
-                ShowUnreadBadges = settings.ShowUnreadBadges;
-                AutoSyncTracker = settings.AutoSyncTracker;
-                AppLanguage = string.IsNullOrWhiteSpace(settings.AppLanguage) ? "id" : settings.AppLanguage;
-                LastFeedbackDate = settings.LastFeedbackDate ?? "";
-                FeedbackWebhookUrl = string.IsNullOrWhiteSpace(settings.FeedbackWebhookUrl) ||
-                                     settings.FeedbackWebhookUrl.Contains("AKfycby_qcMGyle2jYmxGmhf3j_L1VcYsyVcy8iBdxfnXzAf5zruVKttJ3FHe8w52XOUVNHi", StringComparison.OrdinalIgnoreCase) ||
-                                     settings.FeedbackWebhookUrl.Contains("AKfycbwuIPT0bwyrpQoIvcrEdyfnaDSSI98UjZSzFnd1EtzJUVIVW45RTmsPLHztJ5wGRf3tkg", StringComparison.OrdinalIgnoreCase)
-                    ? DefaultFeedbackWebhookUrl
-                    : settings.FeedbackWebhookUrl;
-                MalAccessToken = UnprotectSecret(settings.MalAccessToken);
-                MalRefreshToken = UnprotectSecret(settings.MalRefreshToken);
-                MalTokenExpiresAt = settings.MalTokenExpiresAt;
-                MalUsername = settings.MalUsername ?? "";
-                LastReadAnnouncementId = settings.LastReadAnnouncementId ?? "";
-                CustomHotkeysJson = settings.CustomHotkeysJson ?? "";
-                if (settings.SourceStatusRefreshIntervalMinutes >= 0)
-                {
-                    _sourceStatusRefreshIntervalMinutes = settings.SourceStatusRefreshIntervalMinutes;
-                }
+                ApplyModel(settings, raiseEvents: false);
             }
             catch (Exception ex)
             {
@@ -394,7 +362,12 @@ namespace Yomic.Core.Services
                     MalUsername = MalUsername,
                     LastReadAnnouncementId = LastReadAnnouncementId,
                     CustomHotkeysJson = CustomHotkeysJson,
-                    SourceStatusRefreshIntervalMinutes = SourceStatusRefreshIntervalMinutes
+                    SourceStatusRefreshIntervalMinutes = SourceStatusRefreshIntervalMinutes,
+                    WindowLeft = double.IsFinite(WindowLeft) ? WindowLeft : null,
+                    WindowTop = double.IsFinite(WindowTop) ? WindowTop : null,
+                    WindowWidth = double.IsFinite(WindowWidth) ? WindowWidth : null,
+                    WindowHeight = double.IsFinite(WindowHeight) ? WindowHeight : null,
+                    WindowIsMaximized = WindowIsMaximized
                 };
 
                 var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
@@ -487,6 +460,11 @@ namespace Yomic.Core.Services
                     MalUsername = "";
                     LastReadAnnouncementId = "";
                     CustomHotkeysJson = "";
+                    WindowLeft = double.NaN;
+                    WindowTop = double.NaN;
+                    WindowWidth = double.NaN;
+                    WindowHeight = double.NaN;
+                    WindowIsMaximized = false;
                 }
                 catch (Exception ex)
                 {
@@ -672,7 +650,12 @@ namespace Yomic.Core.Services
             public string MalUsername { get; set; } = "";
 
             public string LastReadAnnouncementId { get; set; } = "";
-        public string CustomHotkeysJson { get; set; } = "";
+            public string CustomHotkeysJson { get; set; } = "";
+            public double? WindowLeft { get; set; }
+            public double? WindowTop { get; set; }
+            public double? WindowWidth { get; set; }
+            public double? WindowHeight { get; set; }
+            public bool WindowIsMaximized { get; set; } = false;
         }
 
         public void Dispose()

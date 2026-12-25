@@ -33,6 +33,7 @@ namespace YomicDesktop.IPC
             using var db = new MangaDbContext();
             var mangas = await db.Mangas
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(m => m.Chapters)
                 .Include(m => m.Categories)
                 .Include(m => m.Tracks)
@@ -48,6 +49,7 @@ namespace YomicDesktop.IPC
             using var db = new MangaDbContext();
             var mangas = await db.Mangas
                 .AsNoTracking()
+                .AsSplitQuery()
                 .Include(m => m.Chapters)
                 .Include(m => m.Categories)
                 .Include(m => m.Tracks)
@@ -246,9 +248,7 @@ namespace YomicDesktop.IPC
                 }
                 SourceManager.ClearAllCache();
                 await NetworkService.ResetConnectionsAsync();
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
+                InvalidateStorageSizeCache();
             }
             catch { }
             var updatedMangas = await GetLibraryAndHistoryMangaDtosAsync();

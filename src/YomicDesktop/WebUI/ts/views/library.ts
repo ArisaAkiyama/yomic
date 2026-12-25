@@ -670,6 +670,7 @@ export function renderLibraryView(this: YomicApp, container: HTMLElement): void 
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.libraryFilterMode = (btn.dataset.libFilter as LibraryFilterMode) || 'all';
+      this.saveUiPreferences();
       this.renderLibraryView(container);
     });
   });
@@ -684,6 +685,7 @@ export function renderLibraryView(this: YomicApp, container: HTMLElement): void 
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.librarySort = (btn.dataset.libSort as LibrarySortBy) || 'lastRead';
+      this.saveUiPreferences();
       this.renderLibraryView(container);
     });
   });
@@ -711,6 +713,7 @@ export function renderLibraryView(this: YomicApp, container: HTMLElement): void 
   });
   document.getElementById('btnToggleLibViewMode')?.addEventListener('click', () => {
     this.libraryViewMode = this.libraryViewMode === 'grid' ? 'list' : 'grid';
+    this.saveUiPreferences();
     this.renderLibraryView(container);
   });
   document.getElementById('btnGoBrowseFromEmpty')?.addEventListener('click', () => {

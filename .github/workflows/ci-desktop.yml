@@ -69,8 +69,16 @@ jobs:
           if ($manifest -notmatch "version=`"$verEsc\.0`"") { throw "app.manifest version mismatch (expected $ver.0)" }
           if ($iss -notmatch "#define MyAppVersion `"$verEsc`"") { throw "Installer/Yomic.iss version mismatch (expected $ver)" }
           if ($upd -notmatch "return `"$verEsc`";") { throw "UpdateService.cs fallback version mismatch (expected $ver)" }
-          if ($html -notmatch "\?v=$verEsc") { throw "WebUI/index.html cache-buster mismatch (expected ?v=$ver)" }
-          if ($css -notmatch "\?v=$verEsc") { throw "WebUI/styles/main.css cache-buster mismatch (expected ?v=$ver)" }
+          if ($html -notmatch "\?v=$verEsc(?=[`"'\s\)])") { throw "WebUI/index.html cache-buster mismatch (expected ?v=$ver)" }
+          $htmlVersionMatches = [regex]::Matches($html, '\?v=([^"''\s\)]+)')
+          foreach ($m in $htmlVersionMatches) {
+            if ($m.Groups[1].Value -ne $ver) { throw "WebUI/index.html has drifted cache-buster ?v=$($m.Groups[1].Value) (expected $ver)" }
+          }
+          $cssImports = [regex]::Matches($css, '@import\s+url\([^)]+\?v=([^"''\s\)]+)')
+          if ($cssImports.Count -lt 7) { throw "WebUI/styles/main.css expected >= 7 versioned @import lines" }
+          foreach ($m in $cssImports) {
+            if ($m.Groups[1].Value -ne $ver) { throw "WebUI/styles/main.css has drifted @import ?v=$($m.Groups[1].Value) (expected $ver)" }
+          }
           if ($setTs -notmatch $verEsc) { throw "WebUI/ts/views/settings.ts version mismatch (expected $ver)" }
           if ($setJs -notmatch $verEsc) { throw "WebUI/dist/views/settings.js compiled version mismatch (expected $ver)" }
           Write-Host "Version parity verified across all 9 surfaces: v$ver"

@@ -21,6 +21,7 @@ import {
   MalSearchResult,
   MangaItem,
   NavTabId,
+  NetworkStatusPayload,
   ReaderMode,
   ReadingStatisticsPayload,
   SettingsSubTab
@@ -68,6 +69,7 @@ import {
 import {
   buildLangBadgeHtml,
   buildLangFlagsHtml,
+  cleanupBrowseFeedListeners,
   renderBrowseView,
   fetchSourceCatalogFeed,
   renderSourceCatalogFeed
@@ -167,8 +169,10 @@ export class YomicApp {
   public selectedAnnouncementId = DEFAULT_ANNOUNCEMENTS[0].id;
 
   // Detail View State (Mirror of Yomic v1 MangaDetailViewModel)
-  public detailChapterFilter: 'all' | 'unread' | 'bookmarked' = 'all';
+  public detailChapterFilter: 'all' | 'unread' | 'bookmarked' | 'downloaded' = 'all';
+  public detailChapterSearch = '';
   public detailChapterAsc = false;
+  public historySearchQuery = '';
   public isSynopsisExpanded = false;
   public isChapterFilterFlyoutOpen = false;
   public isMalTrackerPopupOpen = false;
@@ -221,6 +225,9 @@ export class YomicApp {
   public sourceFeedHasMore = false;
   public sourceFeedError: 'offline' | 'error' | null = null;
   public isDetailLoading = false;
+  public isNetworkOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  public isCheckingNetwork = false;
+  public hasDismissedOfflineOverlay = false;
 
   // Data Collections (clean state populated strictly from C# backend / SQLite)
   public readonly mangaList: MangaItem[] = [];
@@ -234,9 +241,43 @@ export class YomicApp {
   public activeSettingsTab: string = 'hub';
   public readonly tutorial = new TutorialController(this);
 
+  public loadUiPreferences(): void {
+    try {
+      const raw = localStorage.getItem('yomic_ui_prefs_v1');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p && typeof p === 'object') {
+          if (typeof p.librarySort === 'string') this.librarySort = p.librarySort as LibrarySortBy;
+          if (typeof p.libraryFilterMode === 'string') this.libraryFilterMode = p.libraryFilterMode as LibraryFilterMode;
+          if (p.libraryViewMode === 'grid' || p.libraryViewMode === 'list') this.libraryViewMode = p.libraryViewMode;
+          if (p.historyViewMode === 'grid' || p.historyViewMode === 'list') this.historyViewMode = p.historyViewMode;
+        }
+      }
+      const savedZoom = Number(localStorage.getItem('yomic_reader_zoom'));
+      if (Number.isFinite(savedZoom) && savedZoom >= 60 && savedZoom <= 250) {
+        this.readerZoomPercent = Math.round(savedZoom);
+      }
+    } catch {}
+  }
+
+  public saveUiPreferences(): void {
+    try {
+      localStorage.setItem(
+        'yomic_ui_prefs_v1',
+        JSON.stringify({
+          librarySort: this.librarySort,
+          libraryFilterMode: this.libraryFilterMode,
+          libraryViewMode: this.libraryViewMode,
+          historyViewMode: this.historyViewMode
+        })
+      );
+    } catch {}
+  }
+
   public init(): void {
     (window as any).yomicApp = this;
     this.bindGlobalImageFallbacks();
+    this.loadUiPreferences();
     this.hydrateInitialState();
     applyStaticDomTranslations(this.settings.appLanguage);
     this.applyTheme(this.settings.isDarkMode);
@@ -245,6 +286,7 @@ export class YomicApp {
     this.tutorial.checkAutoTrigger(true);
     this.bindBackendEvents();
     this.updateSidebarCounters();
+    this.syncNetworkOfflineOverlay();
     this.renderCurrentWorkspace();
     if (this.bridge.isWebViewHost) {
       void this.bootstrapFromBackend();
@@ -289,6 +331,53 @@ export class YomicApp {
     // Reader & Modal Shell Events
     this.bindReaderShellEvents();
     this.bindModalShellEvents();
+
+    // Minimalist No-Network Overlay Controls & Instant Browser Online/Offline Listeners
+    document.getElementById('btnNetworkOfflineRefresh')?.addEventListener('click', () => {
+      void this.retryNetworkConnection();
+    });
+    document.getElementById('btnNetworkOfflineSecondary')?.addEventListener('click', () => {
+      this.hasDismissedOfflineOverlay = true;
+      this.syncNetworkOfflineOverlay();
+      const hasDownloadedLibrary = this.mangaList.some((m) => m.inLibrary && (m.downloadedCount ?? 0) > 0);
+      if (hasDownloadedLibrary) {
+        this.libraryFilterMode = 'downloaded';
+        this.saveUiPreferences();
+      }
+      if (!this.isReaderOpen && !this.activeDetailMangaId) {
+        this.navigateToTab('library');
+      }
+      this.showToast(
+        hasDownloadedLibrary
+          ? this.l('Mode Offline: Menampilkan komik terunduh di Pustaka.', 'Offline Mode: Showing downloaded comics in Library.')
+          : this.l('Beralih ke Pustaka (Mode Offline).', 'Switched to Library (Offline Mode).'),
+        'info'
+      );
+    });
+    window.addEventListener('offline', () => {
+      if (!this.settings.isOfflineMode) {
+        this.applyNetworkStatus(false, false);
+      }
+    });
+    window.addEventListener('online', () => {
+      if (this.settings.isOfflineMode) return;
+      if (this.bridge.isWebViewHost) {
+        void this.bridge
+          .invoke<NetworkStatusPayload>('network:check')
+          .then((res) => {
+            if (res && typeof res.isOnline === 'boolean') {
+              this.applyNetworkStatus(res.isOnline, true);
+            } else {
+              this.applyNetworkStatus(true, true);
+            }
+          })
+          .catch(() => {
+            this.applyNetworkStatus(navigator.onLine, true);
+          });
+      } else {
+        this.applyNetworkStatus(true, true);
+      }
+    });
 
     // Global Keyboard Shortcuts & Outside-Click Dismissal for Popovers
     window.addEventListener('keydown', (ev) => this.handleGlobalKeyDown(ev));
@@ -571,6 +660,29 @@ export class YomicApp {
     if (this.isReaderOpen) {
       if (this.isHotmatched(ev, this.getEffectiveHotkey('readerClose'))) {
         ev.preventDefault();
+        if (this.isReaderFlyoutOpen()) {
+          for (const id of [
+            'readerChapterSheetMenu',
+            'readerModeFlyoutMenu',
+            'readerImageFlyoutMenu',
+            'readerMoreFlyoutMenu',
+            'readerZoomFlyoutMenu'
+          ]) {
+            document.getElementById(id)?.classList.remove('open');
+          }
+          for (const btnId of [
+            'btnReaderChapterDropdown',
+            'btnReaderChapterListDock',
+            'btnReaderModeFlyout',
+            'btnReaderImageFlyout',
+            'btnReaderMoreFlyout'
+          ]) {
+            const btn = document.getElementById(btnId);
+            btn?.classList.remove('active');
+            if (btn?.hasAttribute('aria-expanded')) btn.setAttribute('aria-expanded', 'false');
+          }
+          return;
+        }
         this.closeReader();
         return;
       }
@@ -700,6 +812,10 @@ export class YomicApp {
         this.isLibraryStatsOpen = false;
         const container = document.getElementById('viewContainer');
         if (container) this.renderLibraryView(container);
+      } else if (this.currentTab === 'settings' && this.activeSettingsTab !== 'hub') {
+        this.activeSettingsTab = 'hub';
+        const container = document.getElementById('viewContainer');
+        if (container) this.renderSettingsView(container);
       }
     }
   }
@@ -831,6 +947,83 @@ export class YomicApp {
     // Minimalist Yomic v1 sidebar has no numeric counter badges
   }
 
+  public syncNetworkOfflineOverlay(): void {
+    const overlay = document.getElementById('networkOfflineOverlay');
+    if (!overlay) return;
+    const shouldShow = !this.isNetworkOnline && !this.settings.isOfflineMode && !this.hasDismissedOfflineOverlay;
+    overlay.classList.toggle('open', shouldShow);
+    overlay.setAttribute('aria-hidden', String(!shouldShow));
+
+    const refreshBtn = document.getElementById('btnNetworkOfflineRefresh') as HTMLButtonElement | null;
+    const refreshLbl = document.getElementById('networkOfflineRefreshLabel');
+    if (refreshBtn) {
+      refreshBtn.disabled = this.isCheckingNetwork;
+      refreshBtn.classList.toggle('is-checking', this.isCheckingNetwork);
+    }
+    if (refreshLbl) {
+      refreshLbl.textContent = this.isCheckingNetwork ? this.t('network.checkingBtn') : this.t('network.refreshBtn');
+    }
+  }
+
+  public applyNetworkStatus(isOnline: boolean, showRestoredToast = false): void {
+    const wasOffline = !this.isNetworkOnline;
+    this.isNetworkOnline = Boolean(isOnline);
+    if (this.isNetworkOnline) {
+      this.hasDismissedOfflineOverlay = false;
+    }
+    this.syncNetworkOfflineOverlay();
+
+    if (this.isNetworkOnline && wasOffline) {
+      if (showRestoredToast && !this.settings.isOfflineMode) {
+        this.showToast(this.t('network.restoredToast'), 'check');
+      }
+      if (this.currentTab === 'browse' && this.activeBrowseSourceId && this.sourceFeedError === 'offline') {
+        const src = this.extensions.find((e) => e.id === this.activeBrowseSourceId);
+        if (src) {
+          this.sourceFeedError = null;
+          void this.fetchSourceCatalogFeed(src, true);
+        }
+      } else if (this.currentTab === 'browse' || this.currentTab === 'extensions') {
+        this.renderCurrentWorkspace(true);
+      }
+    } else if (!this.isNetworkOnline && !wasOffline) {
+      if (this.currentTab === 'browse' && this.activeBrowseSourceId) {
+        this.renderCurrentWorkspace(true);
+      }
+    }
+  }
+
+  public async retryNetworkConnection(): Promise<void> {
+    if (this.isCheckingNetwork) return;
+    this.isCheckingNetwork = true;
+    this.syncNetworkOfflineOverlay();
+    try {
+      let onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : false;
+      if (this.bridge.isWebViewHost) {
+        try {
+          const res = await this.bridge.invoke<NetworkStatusPayload>('network:check', undefined, 10000);
+          if (res && typeof res.isOnline === 'boolean') {
+            if (typeof res.isOfflineMode === 'boolean') {
+              this.settings.isOfflineMode = res.isOfflineMode;
+            }
+            onlineNow = res.isOnline;
+          }
+        } catch {
+          onlineNow = false;
+        }
+      }
+      if (onlineNow) {
+        this.applyNetworkStatus(true, true);
+      } else {
+        this.isNetworkOnline = false;
+        this.showToast(this.t('network.stillOfflineToast'), 'warning');
+      }
+    } finally {
+      this.isCheckingNetwork = false;
+      this.syncNetworkOfflineOverlay();
+    }
+  }
+
   public applyTheme(isDark = this.settings.isDarkMode, subtitle?: string): void {
     document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
     document.body.classList.toggle('dark-mode', Boolean(isDark));
@@ -889,6 +1082,10 @@ export class YomicApp {
       win._onChapterCtxKey = undefined;
     }
     document.getElementById('chapterContextMenu')?.remove();
+    document.getElementById('detailMoreOptionsMenu')?.remove();
+    if (this.currentTab !== 'browse' || !this.activeBrowseSourceId) {
+      cleanupBrowseFeedListeners(container);
+    }
 
     switch (this.currentTab) {
       case 'library':
@@ -919,6 +1116,9 @@ export class YomicApp {
   }
 
   public bindCommonCardTriggers(container: HTMLElement): void {
+    container.querySelectorAll<HTMLImageElement>('img:not([decoding])').forEach((img) => {
+      img.decoding = 'async';
+    });
     container.querySelectorAll<HTMLElement>('[data-quick-read]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -930,10 +1130,24 @@ export class YomicApp {
       });
     });
     container.querySelectorAll<HTMLElement>('[data-open-detail]').forEach((el) => {
+      if (!el.hasAttribute('tabindex') && el.tagName !== 'BUTTON' && el.tagName !== 'A') {
+        el.setAttribute('tabindex', '0');
+        el.setAttribute('role', 'button');
+      }
       el.addEventListener('click', () => {
         const mangaId = el.dataset.openDetail;
         if (mangaId) {
           this.openMangaDetail(mangaId);
+        }
+      });
+      el.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          if ((ev.target as HTMLElement)?.closest('button, a, input')) return;
+          ev.preventDefault();
+          const mangaId = el.dataset.openDetail;
+          if (mangaId) {
+            this.openMangaDetail(mangaId);
+          }
         }
       });
     });

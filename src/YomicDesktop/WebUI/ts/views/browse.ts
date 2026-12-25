@@ -82,6 +82,20 @@ export function buildLangFlagsHtml(this: YomicApp, lang: 'ID' | 'EN' | 'ALL'): s
 let activeSourceFeedObserver: IntersectionObserver | null = null;
 let activeSourceSearchTimer: number | undefined;
 
+export function cleanupBrowseFeedListeners(container?: HTMLElement | null): void {
+  if (activeSourceFeedObserver) {
+    activeSourceFeedObserver.disconnect();
+    activeSourceFeedObserver = null;
+  }
+  if (activeSourceSearchTimer !== undefined) {
+    window.clearTimeout(activeSourceSearchTimer);
+    activeSourceSearchTimer = undefined;
+  }
+  if (container) {
+    container.onscroll = null;
+  }
+}
+
 export function updateSourceStatusInPlace(
   container: HTMLElement,
   sourceId: number | string,
@@ -841,6 +855,7 @@ export function renderSourceCatalogFeed(this: YomicApp, container: HTMLElement, 
   const isOffline =
     !this.isSourceFeedLoading &&
     (this.settings.isOfflineMode ||
+      !this.isNetworkOnline ||
       source.status === 'offline' ||
       (this.sourceFeedError === 'offline' && typeof navigator !== 'undefined' && !navigator.onLine));
 
@@ -973,7 +988,7 @@ export function renderSourceCatalogFeed(this: YomicApp, container: HTMLElement, 
         </button>
         ${
           source.isCloudflareProtected || source.status === 'warning'
-            ? `<button id="btnVerifySourceFeedCf" class="v1-lib-action-btn shield" title="${this.l(`Verifikasi Cloudflare FlareSolverr (${escapeXml(source.name)})`, `Verify Cloudflare FlareSolverr (${escapeXml(source.name)})`)}" aria-label="${this.l('Verifikasi Cloudflare FlareSolverr', 'Verify Cloudflare FlareSolverr')}">
+            ? `<button id="btnVerifySourceFeedCf" class="v1-lib-action-btn shield" title="${this.l(`Verifikasi Cloudflare via WebView2 (${escapeXml(source.name)})`, `Verify Cloudflare via WebView2 (${escapeXml(source.name)})`)}" aria-label="${this.l('Verifikasi Cloudflare', 'Verify Cloudflare')}">
                  ${getIconSvg('shield-check-line', { size: 17 })}
                </button>`
             : ''
@@ -1208,7 +1223,7 @@ export function renderSourceCatalogFeed(this: YomicApp, container: HTMLElement, 
     if (this.bridge.isWebViewHost && source.sourceId !== undefined) {
       this.showToast(this.l(`Memverifikasi proteksi Cloudflare untuk ${source.name}...`, `Verifying Cloudflare protection for ${source.name}...`));
       void this.bridge
-        .invoke<{ verified: boolean }>('ext:verify-cloudflare', { sourceId: source.sourceId, id: source.id, baseUrl: source.baseUrl }, 90000)
+        .invoke<{ verified: boolean }>('ext:verify-cloudflare', { sourceId: source.sourceId, id: source.id, baseUrl: source.baseUrl }, 210000)
         .then((res) => {
           btn.disabled = false;
           btn.classList.remove('loading');

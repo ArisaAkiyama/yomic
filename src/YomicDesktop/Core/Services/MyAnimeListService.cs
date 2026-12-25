@@ -20,10 +20,13 @@ namespace Yomic.Core.Services
         private readonly SettingsService _settingsService;
         private readonly HttpClient _httpClient;
 
-        public MyAnimeListService(SettingsService settingsService)
+        public MyAnimeListService(SettingsService settingsService, NetworkService? networkService = null)
         {
             _settingsService = settingsService;
-            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            _httpClient = networkService != null
+                ? networkService.CreateOptimizedHttpClient(useCookies: false, allowAutoRedirect: true)
+                : new HttpClient();
+            _httpClient.Timeout = TimeSpan.FromSeconds(20);
         }
 
         public bool IsConnected => !string.IsNullOrEmpty(_settingsService.MalAccessToken);

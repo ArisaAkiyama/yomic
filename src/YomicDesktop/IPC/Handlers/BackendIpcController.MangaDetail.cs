@@ -36,6 +36,7 @@ namespace YomicDesktop.IPC
                 long.TryParse(mangaId.AsSpan(3), out long dbId))
             {
                 var byId = await db.Mangas
+                    .AsSplitQuery()
                     .Include(m => m.Chapters)
                     .Include(m => m.Categories)
                     .Include(m => m.Tracks)
@@ -53,6 +54,7 @@ namespace YomicDesktop.IPC
                     long cachedMinSrc = cached.Source > long.MinValue + 2048 ? cached.Source - 2048 : long.MinValue;
                     long cachedMaxSrc = cached.Source < long.MaxValue - 2048 ? cached.Source + 2048 : long.MaxValue;
                     var byUrlAndSource = await db.Mangas
+                        .AsSplitQuery()
                         .Include(m => m.Chapters)
                         .Include(m => m.Categories)
                         .Include(m => m.Tracks)
@@ -68,6 +70,7 @@ namespace YomicDesktop.IPC
             if (!string.IsNullOrEmpty(url))
             {
                 var byUrlQuery = db.Mangas
+                    .AsSplitQuery()
                     .Include(m => m.Chapters)
                     .Include(m => m.Categories)
                     .Include(m => m.Tracks);
@@ -82,6 +85,7 @@ namespace YomicDesktop.IPC
             {
                 var normalizedId = mangaId.Replace("-", " ").Trim();
                 var byTitleOrSlug = await db.Mangas
+                    .AsSplitQuery()
                     .Include(m => m.Chapters)
                     .Include(m => m.Categories)
                     .Include(m => m.Tracks)

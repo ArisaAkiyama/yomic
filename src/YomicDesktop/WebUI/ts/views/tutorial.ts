@@ -264,12 +264,21 @@ export class TutorialController {
       }
     });
 
-    // Escape key listener for tutorial (capture phase + stopPropagation so underlying Detail/Stats views stay open)
+    // Keyboard listener for tutorial (Escape closes, ArrowRight/ArrowLeft navigates slides)
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && backdrop?.classList.contains('open')) {
+      if (!backdrop?.classList.contains('open')) return;
+      if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
         this.close(true);
+      } else if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.nextSlide();
+      } else if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.prevSlide();
       }
     }, true);
   }

@@ -439,6 +439,9 @@ namespace YomicDesktop.IPC
 
         [JsonPropertyName("hasUnreadAnnouncements")]
         public bool HasUnreadAnnouncements { get; set; }
+
+        [JsonPropertyName("isOnline")]
+        public bool IsOnline { get; set; } = true;
     }
 
     public class SourceFeedResultDto

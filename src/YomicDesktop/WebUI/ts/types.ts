@@ -136,7 +136,7 @@ export interface DownloadQueueItem {
   progressPercent: number;
   speedText: string;
   sizeText: string;
-  status: 'downloading' | 'queued' | 'completed' | 'paused';
+  status: 'downloading' | 'queued' | 'completed' | 'paused' | 'error' | 'failed';
 }
 
 export interface AnnouncementDto {
@@ -172,6 +172,14 @@ export interface AppBootstrapPayload {
   settings: Partial<AppSettingsState>;
   announcements?: AnnouncementDto[];
   hasUnreadAnnouncements?: boolean;
+  isOnline?: boolean;
+}
+
+export interface NetworkStatusPayload {
+  isOnline: boolean;
+  isOfflineMode?: boolean;
+  pingMs?: number;
+  signalLevel?: number;
 }
 
 export interface SourceFeedResult {
@@ -284,6 +292,7 @@ export interface AppSettingsState {
   enableImageSharpening: boolean;
   appLanguage: AppLanguage;
   mangaDexLanguage: 'id' | 'en';
+  appVersion?: string;
 }
 
 /* C# <-> WebView2 IPC Message Contracts */

@@ -1054,11 +1054,20 @@ namespace Yomic.Core.Services
                                 var text = System.Text.Encoding.UTF8.GetString(textBytes);
                                 if (!string.IsNullOrWhiteSpace(text) && !text.TrimStart().StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    // Fail-closed SHA-256 verification on third-party CDNs and whenever manifest provides a SHA-256 digest
+                                    // Fail-closed SHA-256 verification; if cached manifest was stale, refresh once online before rejecting
                                     if (!ShouldAcceptRemoteScript(text, entry?.Sha256, isThirdPartyCdn))
                                     {
-                                        LogService.Warning("ExtensionRepo", $"Rejected remote script '{cleanFileName}' from {url}: missing or mismatched SHA-256 checksum.");
-                                        continue;
+                                        var freshEntries = await FetchCatalogEntriesAsync(true);
+                                        var freshEntry = freshEntries.FirstOrDefault(e =>
+                                            string.Equals(e.Pkg, idOrPkg, StringComparison.OrdinalIgnoreCase) ||
+                                            string.Equals(Path.GetFileNameWithoutExtension(e.Apk), idOrPkg, StringComparison.OrdinalIgnoreCase) ||
+                                            string.Equals(CleanExtensionName(e.Name), idOrPkg, StringComparison.OrdinalIgnoreCase));
+                                        if (freshEntry != null) entry = freshEntry;
+                                        if (!ShouldAcceptRemoteScript(text, entry?.Sha256, isThirdPartyCdn))
+                                        {
+                                            LogService.Warning("ExtensionRepo", $"Rejected remote script '{cleanFileName}' from {url}: missing or mismatched SHA-256 checksum.");
+                                            continue;
+                                        }
                                     }
                                     jsContent = text;
                                     break;

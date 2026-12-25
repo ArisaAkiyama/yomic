@@ -17,12 +17,16 @@ public partial class App : Application
     private const string SingleInstanceMutexName = @"Local\Yomic_SingleInstance_Mutex";
     private Mutex? _singleInstanceMutex;
     private bool _ownsMutex;
+    private bool _isBackgroundUpdate;
+    private int _crashDialogShown;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        bool isBackgroundUpdate = e.Args.Any(a => string.Equals(a, "--background-update", StringComparison.OrdinalIgnoreCase));
+        _isBackgroundUpdate = e.Args.Any(a => string.Equals(a, "--background-update", StringComparison.OrdinalIgnoreCase));
+        bool isBackgroundUpdate = _isBackgroundUpdate;
+        RegisterGlobalExceptionHandlers();
         bool isUiCapture = e.Args.Any(a =>
             string.Equals(a, "--capture-ui", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a, "--capture-dark-ui", StringComparison.OrdinalIgnoreCase));
@@ -193,6 +197,43 @@ public partial class App : Application
         }
     }
 
+    private void RegisterGlobalExceptionHandlers()
+    {
+        DispatcherUnhandledException += (_, args) =>
+        {
+            LogService.Error("AppCrash", "Unhandled UI Dispatcher exception", args.Exception);
+            try { LogService.CloseAndFlush(); } catch { }
+            if (!_isBackgroundUpdate && Interlocked.Exchange(ref _crashDialogShown, 1) == 0)
+            {
+                bool isEn = !string.Equals(System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, "id", StringComparison.OrdinalIgnoreCase);
+                string logPath = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Yomic", "logs", "yomic.log");
+                MessageBox.Show(
+                    isEn
+                        ? $"Yomic encountered an unexpected error:\n{args.Exception.Message}\n\nDiagnostic log saved to:\n{logPath}"
+                        : $"Yomic mengalami kesalahan tak terduga:\n{args.Exception.Message}\n\nLog diagnostik tersimpan di:\n{logPath}",
+                    "Yomic",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            args.Handled = false;
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            var ex = args.ExceptionObject as Exception ?? new Exception(args.ExceptionObject?.ToString() ?? "Unknown fatal error");
+            LogService.Error("AppCrash", $"Unhandled AppDomain exception (IsTerminating={args.IsTerminating})", ex);
+            try { LogService.CloseAndFlush(); } catch { }
+        };
+
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogService.Warning("AsyncTask", $"Unobserved task exception: {args.Exception.GetBaseException().Message}");
+            args.SetObserved();
+        };
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         if (CloudflareBypassService.IsInstanceCreated)
@@ -203,6 +244,8 @@ public partial class App : Application
             }
             catch { }
         }
+        try { MangaDbContext.OptimizeAndCheckpointSafe(); } catch { }
+        try { LogService.CloseAndFlush(); } catch { }
         ReleaseSingleInstanceMutex();
         base.OnExit(e);
     }

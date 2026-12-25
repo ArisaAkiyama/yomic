@@ -338,6 +338,28 @@ public class BehavioralServicesTests
     }
 
     [Fact]
+    public async Task NetworkService_OfflineMode_StartsOfflineAndForceProbeRespectsOfflineSetting()
+    {
+        string tempDir = CreateTempDir("net_offline_ui");
+        string settingsPath = Path.Combine(tempDir, "settings.json");
+        try
+        {
+            using var settings = new SettingsService(settingsPath);
+            settings.IsOfflineMode = true;
+            using var network = new NetworkService(settings);
+
+            Assert.False(network.IsOnline);
+            bool forcedResult = await network.CheckConnectivityAsync(forceProbe: true);
+            Assert.False(forcedResult);
+            Assert.False(network.IsOnline);
+        }
+        finally
+        {
+            CleanupTempDir(tempDir);
+        }
+    }
+
+    [Fact]
     public async Task JsMangaSource_FetchUrl_BlocksLoopbackHttpListenerWith403()
     {
         string tempDir = CreateTempDir("ssrf_js");
@@ -734,15 +756,15 @@ var source = {
         var cf = new CloudflareBypassService();
         cf.MergeCookiesForHost("other.example", new[]
         {
-            new PuppeteerSharp.CookieParam { Name = "session", Value = "keep_me", Domain = ".other.example" }
+            new BypassCookie { Name = "session", Value = "keep_me", Domain = ".other.example" }
         });
         cf.MergeCookiesForHost("www.manga.example", new[]
         {
-            new PuppeteerSharp.CookieParam { Name = "cf_clearance", Value = "old_token", Domain = ".manga.example" }
+            new BypassCookie { Name = "cf_clearance", Value = "old_token", Domain = ".manga.example" }
         });
         cf.MergeCookiesForHost("www.manga.example", new[]
         {
-            new PuppeteerSharp.CookieParam { Name = "cf_clearance", Value = "fresh_token", Domain = ".manga.example" }
+            new BypassCookie { Name = "cf_clearance", Value = "fresh_token", Domain = ".manga.example" }
         });
 
         var mangaCookies = cf.SavedCookies.Where(c => c.Name == "cf_clearance").ToList();
@@ -1352,6 +1374,185 @@ var source = {
         finally
         {
             HttpSource.IsOfflineModeProvider = prevOffline;
+            CleanupTempDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public void SettingsService_WindowBounds_PersistAndResetCleanly()
+    {
+        string tempDir = CreateTempDir("window_bounds");
+        string settingsPath = Path.Combine(tempDir, "settings.json");
+        try
+        {
+            using (var s1 = new SettingsService(settingsPath))
+            {
+                s1.WindowLeft = 120;
+                s1.WindowTop = 80;
+                s1.WindowWidth = 1440;
+                s1.WindowHeight = 900;
+                s1.WindowIsMaximized = true;
+                s1.SaveImmediate();
+            }
+
+            using (var s2 = new SettingsService(settingsPath))
+            {
+                Assert.Equal(120, s2.WindowLeft);
+                Assert.Equal(80, s2.WindowTop);
+                Assert.Equal(1440, s2.WindowWidth);
+                Assert.Equal(900, s2.WindowHeight);
+                Assert.True(s2.WindowIsMaximized);
+
+                s2.Reset();
+                Assert.True(double.IsNaN(s2.WindowLeft));
+                Assert.False(s2.WindowIsMaximized);
+            }
+        }
+        finally
+        {
+            CleanupTempDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public void DownloadService_OfflineModeGuard_KeepsQueuedItemsSafeWithoutFailingToError()
+    {
+        string tempDir = CreateTempDir("dl_offline_guard");
+        string settingsPath = Path.Combine(tempDir, "settings.json");
+        string dbPath = Path.Combine(tempDir, "manga.db");
+        string dlDir = Path.Combine(tempDir, "downloads");
+        Directory.CreateDirectory(dlDir);
+        try
+        {
+            using var settings = new SettingsService(settingsPath) { IsOfflineMode = true };
+            using var sm = new SourceManager(deferExtensionLoad: true);
+            var lib = new LibraryService(dbPath);
+            using var net = new NetworkService(settings);
+            using var dl = new DownloadService(sm, lib, net, settings, dlDir, loadQueue: false);
+
+            var manga = new Manga { Id = 1, Source = 100, Title = "Offline Hero", Url = "/manga/offline-hero" };
+            var ch = new Chapter { Id = 10, MangaId = 1, Name = "Chapter 1", ChapterNumber = 1, Url = "/ch/1" };
+            dl.QueueDownload(manga, ch);
+            dl.ProcessQueue();
+
+            var item = dl.AllDownloads.Single();
+            Assert.Equal("Queued", item.Status);
+            Assert.NotEqual("Error", item.Status);
+        }
+        finally
+        {
+            CleanupTempDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public void DownloadService_RetryFailed_RequeuesErroredItemAndClearsErrorMessage()
+    {
+        string tempDir = CreateTempDir("dl_retry_failed");
+        string settingsPath = Path.Combine(tempDir, "settings.json");
+        string dbPath = Path.Combine(tempDir, "manga.db");
+        string dlDir = Path.Combine(tempDir, "downloads");
+        Directory.CreateDirectory(dlDir);
+        try
+        {
+            using var settings = new SettingsService(settingsPath) { IsOfflineMode = true };
+            using var sm = new SourceManager(deferExtensionLoad: true);
+            var lib = new LibraryService(dbPath);
+            using var net = new NetworkService(settings);
+            using var dl = new DownloadService(sm, lib, net, settings, dlDir, loadQueue: false);
+
+            var req = new DownloadRequest
+            {
+                Manga = new Manga { Id = 2, Source = 200, Title = "Retry Quest", Url = "/manga/retry" },
+                Chapter = new Chapter { Id = 20, MangaId = 2, Name = "Chapter 5", ChapterNumber = 5, Url = "/ch/5" },
+                Status = "Error",
+                RetryCount = 3,
+                ErrorMessage = "HTTP 503"
+            };
+
+            bool requeued = dl.RetryFailed(req);
+            Assert.True(requeued);
+            Assert.Equal("Queued", req.Status);
+            Assert.Equal(0, req.RetryCount);
+            Assert.Equal(string.Empty, req.ErrorMessage);
+        }
+        finally
+        {
+            CleanupTempDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public async Task BackupService_SameMachineRestore_PreservesLocalMalCredentialsWhenBackupSanitized()
+    {
+        string tempDir = CreateTempDir("backup_preserve_mal");
+        string fakeAppData = Path.Combine(tempDir, "appdata");
+        Directory.CreateDirectory(fakeAppData);
+        string dbPath = Path.Combine(fakeAppData, "manga.db");
+        string settingsPath = Path.Combine(fakeAppData, "settings.json");
+        string backupZipPath = Path.Combine(tempDir, "same_machine.yomicbackup");
+
+        try
+        {
+            using (var db = new MangaDbContext(dbPath))
+            {
+                db.Database.EnsureCreated();
+                db.Mangas.Add(new Manga { Source = 1, Url = "/m/1", Title = "Same Machine Test", Favorite = true });
+                db.SaveChanges();
+            }
+
+            File.WriteAllText(settingsPath, "{\"IsDarkMode\":true,\"MalAccessToken\":\"local-dpapi-token\",\"MalRefreshToken\":\"local-dpapi-refresh\",\"MalUsername\":\"arisa_local\"}");
+            var backupService = new BackupService(fakeAppData);
+            Assert.True(await backupService.CreateBackupAsync(backupZipPath));
+
+            // Restore on the same machine where local MAL credentials exist
+            Assert.True(await backupService.RestoreBackupAsync(backupZipPath));
+
+            var restoredJson = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settingsPath)) as System.Text.Json.Nodes.JsonObject;
+            Assert.NotNull(restoredJson);
+            Assert.Equal("local-dpapi-token", restoredJson!["MalAccessToken"]?.ToString());
+            Assert.Equal("arisa_local", restoredJson["MalUsername"]?.ToString());
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            CleanupTempDir(tempDir);
+        }
+    }
+
+    [Fact]
+    public void MangaDbContext_V27PerformanceIndexesAndOptimizeCheckpoint_Succeed()
+    {
+        string tempDir = CreateTempDir("db_v27_indexes");
+        string dbPath = Path.Combine(tempDir, "manga.db");
+        try
+        {
+            using (var db = new MangaDbContext(dbPath))
+            {
+                db.Database.EnsureCreated();
+                MangaDbContext.EnsureMangaColumnsExist(db, forceRecheck: true);
+
+                var conn = db.Database.GetDbConnection();
+                if (conn.State != System.Data.ConnectionState.Open) db.Database.OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='index';";
+                var indexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read()) indexNames.Add(reader.GetString(0));
+
+                Assert.Contains("IX_Mangas_LastViewed", indexNames);
+                Assert.Contains("IX_History_LastRead", indexNames);
+                Assert.Contains("IX_Chapters_MangaId_IsDownloaded", indexNames);
+                Assert.Contains("IX_Chapters_MangaId_ChapterNumber", indexNames);
+                Assert.Contains("IX_Chapters_IsNew", indexNames);
+            }
+
+            // Must execute cleanly without throwing on WAL database
+            MangaDbContext.OptimizeAndCheckpointSafe(dbPath);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             CleanupTempDir(tempDir);
         }
     }

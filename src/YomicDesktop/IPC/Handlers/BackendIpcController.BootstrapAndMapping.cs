@@ -57,7 +57,8 @@ namespace YomicDesktop.IPC
                 Categories = MapCategoriesToDtos(categories),
                 Settings = BuildSettingsDictionary(),
                 Announcements = MapAnnouncementsToDtos(announcements),
-                HasUnreadAnnouncements = AnnouncementService.HasUnreadAnnouncements()
+                HasUnreadAnnouncements = AnnouncementService.HasUnreadAnnouncements(),
+                IsOnline = NetworkService.IsOnline
             };
         }
 
@@ -168,7 +169,8 @@ namespace YomicDesktop.IPC
                     60 => "1h",
                     _ => "30m"
                 },
-                ["customHotkeys"] = ParseCustomHotkeys(SettingsService.CustomHotkeysJson)
+                ["customHotkeys"] = ParseCustomHotkeys(SettingsService.CustomHotkeysJson),
+                ["appVersion"] = UpdateService.CURRENT_VERSION
             };
         }
 
@@ -186,14 +188,41 @@ namespace YomicDesktop.IPC
             return new Dictionary<string, string>();
         }
 
+        private static string _cachedStorageSizeText = "0.0 MB";
+        private static DateTime _cachedStorageSizeExpiresUtc = DateTime.MinValue;
+        private static readonly object _storageSizeLock = new();
+
+        internal static void InvalidateStorageSizeCache()
+        {
+            lock (_storageSizeLock)
+            {
+                _cachedStorageSizeExpiresUtc = DateTime.MinValue;
+            }
+        }
+
         private static string CalculateStorageSizeText()
         {
+            lock (_storageSizeLock)
+            {
+                if (DateTime.UtcNow < _cachedStorageSizeExpiresUtc)
+                {
+                    return _cachedStorageSizeText;
+                }
+            }
             try
             {
                 var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 var yomicDir = Path.Combine(localAppData, "Yomic");
                 if (!Directory.Exists(yomicDir)) return "0.0 MB";
                 long bytes = 0;
+                foreach (var dbFile in new[] { "manga.db", "manga.db-wal", "manga.db-shm" })
+                {
+                    var p = Path.Combine(yomicDir, dbFile);
+                    if (File.Exists(p))
+                    {
+                        try { bytes += new FileInfo(p).Length; } catch { }
+                    }
+                }
                 var coversDir = Path.Combine(yomicDir, "covers");
                 if (Directory.Exists(coversDir))
                 {
@@ -205,11 +234,74 @@ namespace YomicDesktop.IPC
                     bytes += new DirectoryInfo(cacheDir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
                 }
                 double mb = bytes / (1024.0 * 1024.0);
-                return $"{mb:0.1} MB";
+                string formatted = $"{mb:0.1} MB";
+                lock (_storageSizeLock)
+                {
+                    _cachedStorageSizeText = formatted;
+                    _cachedStorageSizeExpiresUtc = DateTime.UtcNow.AddSeconds(30);
+                }
+                return formatted;
             }
             catch
             {
                 return "0.0 MB";
+            }
+        }
+
+        internal async Task ReconcileDownloadedFlagsAsync()
+        {
+            try
+            {
+                using var db = new MangaDbContext();
+                var mangas = await db.Mangas
+                    .AsSplitQuery()
+                    .Include(m => m.Chapters)
+                    .Where(m => m.Favorite || m.Chapters.Any(c => c.IsDownloaded))
+                    .ToListAsync();
+
+                var updates = new List<(long ChapterId, bool IsDownloaded)>();
+                foreach (var m in mangas)
+                {
+                    if (m.Chapters == null) continue;
+                    foreach (var ch in m.Chapters)
+                    {
+                        bool onDisk = DownloadPathService.IsChapterDownloaded(m, ch);
+                        if (ch.IsDownloaded != onDisk)
+                        {
+                            updates.Add((ch.Id, onDisk));
+                        }
+                    }
+                }
+
+                if (updates.Count > 0)
+                {
+                    await MangaDbContext.DatabaseWriteGate.WaitAsync();
+                    try
+                    {
+                        using var writeDb = new MangaDbContext();
+                        var trueIds = updates.Where(u => u.IsDownloaded).Select(u => u.ChapterId).ToList();
+                        var falseIds = updates.Where(u => !u.IsDownloaded).Select(u => u.ChapterId).ToList();
+                        if (trueIds.Count > 0)
+                        {
+                            await writeDb.Chapters.Where(c => trueIds.Contains(c.Id))
+                                .ExecuteUpdateAsync(s => s.SetProperty(c => c.IsDownloaded, true));
+                        }
+                        if (falseIds.Count > 0)
+                        {
+                            await writeDb.Chapters.Where(c => falseIds.Contains(c.Id))
+                                .ExecuteUpdateAsync(s => s.SetProperty(c => c.IsDownloaded, false));
+                        }
+                        LogService.Info("Downloads", $"Reconciled {updates.Count} chapter download flags with disk.");
+                    }
+                    finally
+                    {
+                        MangaDbContext.DatabaseWriteGate.Release();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.Debug("Downloads", $"Background download flag reconciliation skipped: {ex.Message}");
             }
         }
 
@@ -247,13 +339,7 @@ namespace YomicDesktop.IPC
                 .ToList();
             int totalCh = sortedChapters.Count;
             int unreadCount = sortedChapters.Count(c => !c.Read);
-            int downloadedCount = 0;
-            foreach (var ch in sortedChapters)
-            {
-                bool isDl = ch.IsDownloaded || DownloadPathService.IsChapterDownloaded(m, ch);
-                ch.IsDownloaded = isDl;
-                if (isDl) downloadedCount++;
-            }
+            int downloadedCount = sortedChapters.Count(c => c.IsDownloaded);
             var lastReadChObj = sortedChapters.FirstOrDefault(c => c.Read || c.LastPageRead > 0)
                                 ?? sortedChapters.LastOrDefault();
             float lastReadChNum = lastReadChObj != null && lastReadChObj.ChapterNumber >= 0

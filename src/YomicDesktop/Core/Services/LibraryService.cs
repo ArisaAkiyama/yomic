@@ -64,6 +64,7 @@ namespace Yomic.Core.Services
             using var context = CreateDbContext();
             MangaDbContext.EnsureMangaColumnsExist(context);
             var mangas = await context.Mangas
+                                .AsSplitQuery()
                                 .Include(m => m.Chapters)
                                 .Include(m => m.Categories)
                                 .Include(m => m.Tracks)
@@ -1780,38 +1781,21 @@ namespace Yomic.Core.Services
             try
             {
                 using var context = CreateDbContext();
-                // "Updates" are defined as chapters with DateFetch > 0 in GetRecentChaptersAsync
-                
-                var recentChapters = await context.Chapters
+                int clearedCount = await context.Chapters
                     .Where(c => c.DateFetch > 0 || c.IsNew)
-                    .ToListAsync();
-                
-                if (recentChapters.Any())
-                {
-                    foreach (var chapter in recentChapters)
-                    {
-                        chapter.DateFetch = 0;
-                        chapter.IsNew = false;
-                    }
-                    await context.SaveChangesAsync();
-                    System.Diagnostics.Debug.WriteLine($"[LibraryService] Cleared updates for {recentChapters.Count} chapters.");
-                }
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(c => c.DateFetch, 0L)
+                        .SetProperty(c => c.IsNew, false));
 
-                // We only reset HasNewChapters if ALL chapters' IsNew flags are stripped
-                // If there are still new chapters from today, we keep the flag
+                System.Diagnostics.Debug.WriteLine($"[LibraryService] Cleared updates for {clearedCount} chapters.");
+
                 var allRemainingNewChapters = await context.Chapters.AnyAsync(c => c.IsNew);
-                
                 if (!allRemainingNewChapters)
                 {
-                    var mangasWithUpdates = await context.Mangas
+                    await context.Mangas
                         .Where(m => (m.ViewerFlags & Manga.MASK_HAS_NEW_CHAPTERS) != 0)
-                        .ToListAsync();
-                    
-                    if (mangasWithUpdates.Any())
-                    {
-                        foreach (var m in mangasWithUpdates) m.HasNewChapters = false;
-                        await context.SaveChangesAsync();
-                    }
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(m => m.ViewerFlags, m => m.ViewerFlags & ~Manga.MASK_HAS_NEW_CHAPTERS));
                 }
             }
             catch (Exception ex)
@@ -1831,35 +1815,19 @@ namespace Yomic.Core.Services
             try
             {
                 using var context = CreateDbContext();
-                var unreadUpdates = await context.Chapters
+                int updatedCount = await context.Chapters
                     .Where(c => c.DateFetch > 0 && !c.Read)
-                    .ToListAsync();
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(c => c.Read, true)
+                        .SetProperty(c => c.IsNew, false));
 
-                if (unreadUpdates.Any())
-                {
-                    foreach (var ch in unreadUpdates)
-                    {
-                        ch.Read = true;
-                        ch.IsNew = false;
-                    }
-                    await context.SaveChangesAsync();
-                    System.Diagnostics.Debug.WriteLine($"[LibraryService] Marked {unreadUpdates.Count} update chapters as read.");
-                }
-
-                var mangasWithNewFlag = await context.Mangas
+                await context.Mangas
                     .Where(m => (m.ViewerFlags & Manga.MASK_HAS_NEW_CHAPTERS) != 0)
-                    .ToListAsync();
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(m => m.ViewerFlags, m => m.ViewerFlags & ~Manga.MASK_HAS_NEW_CHAPTERS));
 
-                if (mangasWithNewFlag.Any())
-                {
-                    foreach (var m in mangasWithNewFlag)
-                    {
-                        m.HasNewChapters = false;
-                    }
-                    await context.SaveChangesAsync();
-                }
-
-                return unreadUpdates.Count;
+                System.Diagnostics.Debug.WriteLine($"[LibraryService] Marked {updatedCount} update chapters as read.");
+                return updatedCount;
             }
             catch (Exception ex)
             {

@@ -170,7 +170,22 @@ export function renderUpdatesView(this: YomicApp, container: HTMLElement): void 
       ${bodyHtml}
     </div>
   `;
-  document.getElementById('btnClearAllUpdates')?.addEventListener('click', () => {
+  document.getElementById('btnClearAllUpdates')?.addEventListener('click', async () => {
+    const count = this.activityUpdates.length;
+    if (count === 0) return;
+    const confirmed = await this.showConfirmModal({
+      title: this.l('Bersihkan Semua Pembaruan', 'Clear All Updates'),
+      message: this.l(
+        `Apakah Anda yakin ingin membersihkan ${count} daftar pembaruan bab terbaru?`,
+        `Are you sure you want to clear ${count} recent chapter update entries?`
+      ),
+      confirmText: this.l('Bersihkan', 'Clear'),
+      cancelText: this.t('modal.cancel'),
+      isDanger: true,
+      icon: 'danger-triangle-linear',
+      confirmIcon: 'trash-bin-trash-linear'
+    });
+    if (!confirmed) return;
     this.activityUpdates.length = 0;
     if (this.bridge.isWebViewHost) {
       void this.bridge.invoke('updates:clear-all').catch(() => {});
@@ -206,7 +221,7 @@ function formatHistoryReadingProgress(page?: number, totalPages?: number, isEn =
 
 export function renderHistoryView(this: YomicApp, container: HTMLElement): void {
   this.setTopbarHeader(this.t('nav.history'));
-  const historyItems = this.mangaList
+  const rawHistoryItems = this.mangaList
     .filter(
       (m) =>
         !this.removedHistoryIds.has(m.id) &&
@@ -216,6 +231,12 @@ export function renderHistoryView(this: YomicApp, container: HTMLElement): void 
             m.lastReadTimeAgo !== 'Unread'))
     )
     .sort((a, b) => (b.lastViewedEpoch ?? 0) - (a.lastViewedEpoch ?? 0));
+  const q = this.historySearchQuery.trim().toLowerCase();
+  const historyItems = q
+    ? rawHistoryItems.filter(
+        (m) => m.title.toLowerCase().includes(q) || (m.sourceName || '').toLowerCase().includes(q)
+      )
+    : rawHistoryItems;
   const toggleViewIconPath = this.historyViewMode === 'grid' ? SOLAR_PATHS['list'] : SOLAR_PATHS['layout-grid'];
   let contentHtml = '';
   if (historyItems.length === 0) {
@@ -341,8 +362,9 @@ export function renderHistoryView(this: YomicApp, container: HTMLElement): void 
           <span class="v1-lib-count-inline tabular-nums">(${historyItems.length})</span>
         </div>
         ${
-          historyItems.length > 0
+          rawHistoryItems.length > 0
             ? `<div class="v1-lib-actions">
+          <input id="historySearchInput" type="search" class="v1-chapter-search-input" placeholder="${escapeXml(this.l('Cari riwayat...', 'Search history...'))}" value="${escapeXml(this.historySearchQuery)}" aria-label="${escapeXml(this.l('Cari riwayat baca', 'Search reading history'))}" />
           <button id="btnOpenStatsFromHistory" class="v1-lib-action-btn" title="${this.l('Statistik Membaca', 'Reading Statistics')}" aria-label="${this.l('Statistik Membaca', 'Reading Statistics')}">
             ${getIconSvg('chart-2-linear', { size: 19 })}
           </button>
@@ -362,6 +384,17 @@ export function renderHistoryView(this: YomicApp, container: HTMLElement): void 
     </div>
     ${contentHtml}
   `;
+  document.getElementById('historySearchInput')?.addEventListener('input', (ev) => {
+    const input = ev.target as HTMLInputElement;
+    const pos = input.selectionStart ?? input.value.length;
+    this.historySearchQuery = input.value;
+    this.renderHistoryView(container);
+    const nextInput = document.getElementById('historySearchInput') as HTMLInputElement | null;
+    if (nextInput) {
+      nextInput.focus();
+      nextInput.setSelectionRange(pos, pos);
+    }
+  });
   document.getElementById('btnClearAllHistory')?.addEventListener('click', async () => {
     const confirmed = await this.showConfirmModal({
       title: this.l('Hapus Seluruh Riwayat', 'Clear All History'),
@@ -459,6 +492,7 @@ export function renderHistoryView(this: YomicApp, container: HTMLElement): void 
   });
   document.getElementById('btnToggleHistoryViewMode')?.addEventListener('click', () => {
     this.historyViewMode = this.historyViewMode === 'grid' ? 'list' : 'grid';
+    this.saveUiPreferences();
     this.renderHistoryView(container);
   });
   container.querySelectorAll<HTMLButtonElement>('[data-del-history]').forEach((btn) => {
@@ -721,7 +755,11 @@ function syncStatisticsWithMarkAsRead(
     totalLibraryChapters: client.totalLibraryChapters,
     completionRatePercent: client.completionRatePercent,
     totalReadingMinutes:
-      client.totalChaptersRead > 0 ? Math.max(1, Math.round(client.totalChaptersRead * 2.5)) : 0,
+      client.totalChaptersRead > 0
+        ? (backend.totalReadingMinutes > 0
+            ? backend.totalReadingMinutes
+            : Math.max(1, Math.round(client.totalChaptersRead * 2.5)))
+        : 0,
     topGenres: client.topGenres.length > 0 ? client.topGenres : backend.topGenres
   };
 
@@ -873,8 +911,9 @@ function animateReadingStatisticsDom(root: HTMLElement): void {
     const suffix = el.dataset.statSuffix || '';
     const isDecimal = el.dataset.statDecimal === 'true';
 
+    const locale = document.documentElement.lang === 'en' ? 'en-US' : 'id-ID';
     if (prefersReducedMotion || targetVal <= 0) {
-      el.textContent = `${isDecimal ? targetVal.toFixed(1) : Math.round(targetVal).toLocaleString('id-ID')}${suffix}`;
+      el.textContent = `${isDecimal ? targetVal.toFixed(1) : Math.round(targetVal).toLocaleString(locale)}${suffix}`;
       return;
     }
 
@@ -884,13 +923,13 @@ function animateReadingStatisticsDom(root: HTMLElement): void {
       const progress = Math.min(1, elapsed / durationMs);
       const eased = 1 - Math.pow(1 - progress, 3);
       const current = targetVal * eased;
-      el.textContent = `${isDecimal ? current.toFixed(1) : Math.round(current).toLocaleString('id-ID')}${suffix}`;
+      el.textContent = `${isDecimal ? current.toFixed(1) : Math.round(current).toLocaleString(locale)}${suffix}`;
 
       if (progress < 1) {
         const rafId = requestAnimationFrame(step);
         activeStatsRafIds.push(rafId);
       } else {
-        el.textContent = `${isDecimal ? targetVal.toFixed(1) : Math.round(targetVal).toLocaleString('id-ID')}${suffix}`;
+        el.textContent = `${isDecimal ? targetVal.toFixed(1) : Math.round(targetVal).toLocaleString(locale)}${suffix}`;
       }
     };
     const rafId = requestAnimationFrame(step);
@@ -1035,7 +1074,7 @@ export function renderReadingStatisticsView(this: YomicApp, container: HTMLEleme
         <div class="v1-lib-master-bar">
           <div class="v1-lib-left-group">
             <div class="v1-lib-title-row">
-              <button id="btnBackFromStats" class="v1-lib-action-btn" title="${escapeXml(this.l('Kembali ke Pustaka (Esc)', 'Back to Library (Esc)'))}" aria-label="${escapeXml(this.l('Kembali ke Pustaka', 'Back to Library'))}">
+              <button id="btnBackFromStats" class="v1-back-circle-btn" title="${escapeXml(this.l('Kembali ke Pustaka (Esc)', 'Back to Library (Esc)'))}" aria-label="${escapeXml(this.l('Kembali ke Pustaka', 'Back to Library'))}">
                 ${getIconSvg('arrow-left-linear', { size: 18 })}
               </button>
               ${getIconSvg('chart-2-linear', { size: 22 })}

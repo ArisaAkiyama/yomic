@@ -20,6 +20,8 @@ namespace Yomic.Core.Services
         public int Progress { get; set; }
         public string Status { get; set; } = "Queued";
         public int RetryCount { get; set; } = 0;
+        public long SizeBytes { get; set; } = 0;
+        public string ErrorMessage { get; set; } = "";
         
         [System.Text.Json.Serialization.JsonIgnore]
         public CancellationTokenSource CancellationTokenSource { get; set; } = new();
@@ -344,11 +346,115 @@ namespace Yomic.Core.Services
                     // Trigger update
                     QueueChanged?.Invoke(this, new DownloadRequest());
                 }
+
+                // Clean up stale orphaned .tmp folders older than 24h not referenced by queued/paused items
+                CleanupOrphanTempFolders();
             }
             catch (Exception ex)
             {
                 LogService.Error("Download", $"Error loading queue: {ex.Message}");
             }
+        }
+
+        private void CleanupOrphanTempFolders()
+        {
+            try
+            {
+                if (!Directory.Exists(_downloadBaseDir)) return;
+                var activeTempDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                lock (_queueLock)
+                {
+                    foreach (var q in _queue)
+                    {
+                        if (q.Manga != null && q.Chapter != null)
+                        {
+                            activeTempDirs.Add(Path.GetFullPath(DownloadPathService.GetChapterTempDirectory(q.Manga, q.Chapter)));
+                        }
+                    }
+                }
+                var cutoff = DateTime.UtcNow.AddHours(-24);
+                foreach (var dir in Directory.EnumerateDirectories(_downloadBaseDir, "*.tmp", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        string full = Path.GetFullPath(dir);
+                        if (activeTempDirs.Contains(full)) continue;
+                        if (Directory.GetLastWriteTimeUtc(full) < cutoff)
+                        {
+                            Directory.Delete(full, recursive: true);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        public bool RetryFailed(DownloadRequest request)
+        {
+            if (request == null || _isDisposed) return false;
+            bool removed = false;
+            lock (_historyLock)
+            {
+                removed = _history.Remove(request);
+            }
+            if (!removed && request.Status != "Error") return false;
+
+            request.Status = "Queued";
+            request.Progress = 0;
+            request.RetryCount = 0;
+            request.ErrorMessage = "";
+            try { request.CancellationTokenSource.Dispose(); } catch { }
+            request.CancellationTokenSource = new CancellationTokenSource();
+
+            lock (_queueLock)
+            {
+                if (!_queue.Any(x => x.Chapter.Url == request.Chapter.Url && x.Manga.Source == request.Manga.Source))
+                {
+                    _queue.Add(request);
+                }
+            }
+            SaveQueue();
+            QueueChanged?.Invoke(this, request);
+            StatusChanged?.Invoke(this, request);
+            ProcessQueue();
+            return true;
+        }
+
+        public int RetryAllFailed()
+        {
+            if (_isDisposed) return 0;
+            List<DownloadRequest> failed;
+            lock (_historyLock)
+            {
+                failed = _history.Where(r => string.Equals(r.Status, "Error", StringComparison.OrdinalIgnoreCase)).ToList();
+                foreach (var item in failed)
+                {
+                    _history.Remove(item);
+                }
+            }
+            if (failed.Count == 0) return 0;
+
+            lock (_queueLock)
+            {
+                foreach (var req in failed)
+                {
+                    req.Status = "Queued";
+                    req.Progress = 0;
+                    req.RetryCount = 0;
+                    req.ErrorMessage = "";
+                    try { req.CancellationTokenSource.Dispose(); } catch { }
+                    req.CancellationTokenSource = new CancellationTokenSource();
+                    if (!_queue.Any(x => x.Chapter.Url == req.Chapter.Url && x.Manga.Source == req.Manga.Source))
+                    {
+                        _queue.Add(req);
+                    }
+                }
+            }
+            SaveQueue();
+            QueueChanged?.Invoke(this, failed[0]);
+            ProcessQueue();
+            return failed.Count;
         }
         
         private class MangaDto
@@ -503,6 +609,11 @@ namespace Yomic.Core.Services
         public void ProcessQueue()
         {
             if (_isDisposed) return;
+            // Never dequeue and fail items when Offline Mode is enabled or network is offline
+            if (_settingsService?.IsOfflineMode == true || (_networkService != null && !_networkService.IsOnline))
+            {
+                return;
+            }
             var requestsToStart = new List<DownloadRequest>();
 
             lock (_processingLock)
@@ -573,6 +684,21 @@ namespace Yomic.Core.Services
                             break;
                         }
 
+                        // If app switched to Offline Mode or lost connectivity mid-download, pause cleanly instead of failing
+                        if (_settingsService?.IsOfflineMode == true || (_networkService != null && !_networkService.IsOnline))
+                        {
+                            lock (_processingLock)
+                            {
+                                if (request.Status != "Cancelled")
+                                {
+                                    request.Status = "Paused";
+                                }
+                            }
+                            StatusChanged?.Invoke(this, request);
+                            LogService.Info("Download", $"Paused {request.Chapter.Name} cleanly due to offline state.");
+                            break;
+                        }
+
                         if (request.RetryCount < maxRetries)
                         {
                             bool stillActive;
@@ -613,6 +739,7 @@ namespace Yomic.Core.Services
                                 if (request.Status != "Paused" && request.Status != "Cancelled")
                                 {
                                     request.Status = "Error";
+                                    request.ErrorMessage = string.IsNullOrWhiteSpace(ex.Message) ? "Download failed" : ex.Message.Trim();
                                     markedError = true;
                                 }
                             }
@@ -645,6 +772,10 @@ namespace Yomic.Core.Services
                     lock (_historyLock)
                     {
                         _history.Add(request);
+                        if (_history.Count > 500)
+                        {
+                            _history.RemoveRange(0, _history.Count - 500);
+                        }
                     }
                 }
                 else if (request.Status == "Paused")
@@ -738,6 +869,8 @@ namespace Yomic.Core.Services
                         request.Status = "Completed";
                     }
                     request.Chapter.IsDownloaded = true;
+                    request.ErrorMessage = "";
+                    request.SizeBytes = DownloadPathService.GetDownloadedChapterSizeBytes(request.Manga, request.Chapter);
                     StatusChanged?.Invoke(this, request);
                     await _libraryService.UpdateChapterDownloadStatusByUrlAsync(request.Chapter.Url, true, request.Manga?.Id ?? 0);
                     return;
@@ -983,8 +1116,8 @@ namespace Yomic.Core.Services
                         var tempCbzPath = $"{cbzPath}.{Guid.NewGuid():N}.tmp";
                         try
                         {
-                            // Package to .tmp first and atomically move into place so a mid-zip crash never leaves a corrupt .cbz
-                            ZipFile.CreateFromDirectory(tempChapterDir, tempCbzPath, CompressionLevel.Optimal, includeBaseDirectory: false);
+                            // Package to .tmp first using NoCompression (images are already compressed JPEG/WebP/PNG)
+                            ZipFile.CreateFromDirectory(tempChapterDir, tempCbzPath, CompressionLevel.NoCompression, includeBaseDirectory: false);
                             File.Move(tempCbzPath, cbzPath, overwrite: true);
                             try { Directory.Delete(tempChapterDir, true); } catch { }
                         }
@@ -1043,6 +1176,8 @@ namespace Yomic.Core.Services
                     }
 
                     request.Chapter.IsDownloaded = true;
+                    request.ErrorMessage = "";
+                    request.SizeBytes = DownloadPathService.GetDownloadedChapterSizeBytes(request.Manga, request.Chapter);
                     StatusChanged?.Invoke(this, request);
 
                     // 5. Update DB (scope by MangaId when available to avoid relative chapter URL collisions)

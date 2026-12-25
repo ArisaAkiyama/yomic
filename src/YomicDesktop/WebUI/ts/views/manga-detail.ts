@@ -92,6 +92,60 @@ function buildChapterDlButtonHtml(
   </button>`;
 }
 
+function buildDownloadLookupMaps(
+  downloads: DownloadQueueItem[],
+  manga: MangaItem
+): { byUrl: Map<string, DownloadQueueItem>; byNum: Map<number, DownloadQueueItem> } {
+  const byUrl = new Map<string, DownloadQueueItem>();
+  const byNum = new Map<number, DownloadQueueItem>();
+  for (const d of downloads) {
+    if (d.mangaId !== manga.id && d.mangaTitle !== manga.title) continue;
+    if (d.chapterUrl) {
+      byUrl.set(d.chapterUrl, d);
+    }
+    if (typeof d.chapterNumber === 'number') {
+      const keyNum = Math.round(d.chapterNumber * 100);
+      if (!byNum.has(keyNum)) {
+        byNum.set(keyNum, d);
+      }
+    }
+  }
+  return { byUrl, byNum };
+}
+
+function lookupDownloadForChapter(
+  maps: { byUrl: Map<string, DownloadQueueItem>; byNum: Map<number, DownloadQueueItem> },
+  ch: ChapterItem
+): DownloadQueueItem | undefined {
+  if (ch.url) {
+    const byUrl = maps.byUrl.get(ch.url);
+    if (byUrl) return byUrl;
+  }
+  return maps.byNum.get(Math.round(ch.number * 100));
+}
+
+function readLocalChapterPositionsForManga(mangaId: string): Map<number, { page: number; totalPages: number }> {
+  const map = new Map<number, { page: number; totalPages: number }>();
+  const prefix = `yomic_ch_pos_${mangaId}_`;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const chNum = Number(k.slice(prefix.length));
+      if (!Number.isFinite(chNum)) continue;
+      const raw = localStorage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const page = typeof parsed?.page === 'number' && parsed.page > 0 ? parsed.page : 0;
+      const totalPages = typeof parsed?.totalPages === 'number' && parsed.totalPages > 0 ? parsed.totalPages : 0;
+      if (page > 0 || totalPages > 0) {
+        map.set(Math.round(chNum * 100), { page, totalPages });
+      }
+    }
+  } catch {}
+  return map;
+}
+
 export function updateDetailChapterDownloadsInPlace(
   container: HTMLElement,
   manga: MangaItem,
@@ -101,13 +155,26 @@ export function updateDetailChapterDownloadsInPlace(
   const listEl = container.querySelector('.v1-chapters-list');
   if (!listEl) return;
 
+  const dlMaps = buildDownloadLookupMaps(downloads, manga);
+  const statusNodes = new Map<string, HTMLElement>();
+  const btnNodes = new Map<string, HTMLButtonElement>();
+  listEl.querySelectorAll<HTMLElement>('[data-ch-dl-status]').forEach((el) => {
+    const key = el.getAttribute('data-ch-dl-status');
+    if (key != null) statusNodes.set(key, el);
+  });
+  listEl.querySelectorAll<HTMLButtonElement>('[data-ch-dl-btn]').forEach((el) => {
+    const key = el.getAttribute('data-ch-dl-btn');
+    if (key != null) btnNodes.set(key, el);
+  });
+
   for (const ch of manga.chapters) {
-    const activeDl = findChapterDownloadItem(downloads, manga, ch);
+    const activeDl = lookupDownloadForChapter(dlMaps, ch);
     if (activeDl?.status === 'completed' && !ch.isDownloaded) {
       ch.isDownloaded = true;
     }
 
-    const statusEl = listEl.querySelector<HTMLElement>(`[data-ch-dl-status="${ch.number}"]`);
+    const chKey = String(ch.number);
+    const statusEl = statusNodes.get(chKey);
     if (statusEl) {
       const nextStatusHtml = buildChapterDlStatusHtml(activeDl, isEn);
       if (statusEl.innerHTML !== nextStatusHtml) {
@@ -115,7 +182,7 @@ export function updateDetailChapterDownloadsInPlace(
       }
     }
 
-    const btnEl = listEl.querySelector<HTMLButtonElement>(`[data-ch-dl-btn="${ch.number}"]`);
+    const btnEl = btnNodes.get(chKey);
     if (btnEl) {
       const nextState =
         activeDl && activeDl.status !== 'completed'
@@ -125,7 +192,6 @@ export function updateDetailChapterDownloadsInPlace(
           : 'idle';
       const curState = btnEl.dataset.dlState || '';
       if (nextState === 'active' && curState === 'active') {
-        // Keep spinner running smoothly without resetting CSS animation; sync real download id
         if (activeDl?.id) {
           btnEl.dataset.cancelChDl = activeDl.id;
         }
@@ -154,6 +220,15 @@ export function buildMangaDetailHtml(this: YomicApp, manga: MangaItem): string {
     chapters = chapters.filter((c) => !c.isRead);
   } else if (this.detailChapterFilter === 'bookmarked') {
     chapters = chapters.filter((c) => c.isBookmarked);
+  } else if (this.detailChapterFilter === 'downloaded') {
+    chapters = chapters.filter((c) => c.isDownloaded);
+  }
+  const chQuery = this.detailChapterSearch.trim().toLowerCase();
+  if (chQuery) {
+    chapters = chapters.filter((c) => {
+      const label = `chapter ${c.number} ${c.title || ''}`.toLowerCase();
+      return label.includes(chQuery) || String(c.number).includes(chQuery);
+    });
   }
   if (this.detailChapterAsc) {
     chapters.reverse();
@@ -183,25 +258,15 @@ export function buildMangaDetailHtml(this: YomicApp, manga: MangaItem): string {
     manga.chapters.length > 0
       ? manga.chapters.reduce((min, c) => (c.number < min ? c.number : min), manga.chapters[0].number)
       : 1;
-  const getSavedLocalChapterPage = (chNum: number): number => {
-    try {
-      const localRaw = localStorage.getItem(`yomic_ch_pos_${manga.id}_${chNum}`);
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        if (typeof parsed.page === 'number' && parsed.page > 0) {
-          return parsed.page;
-        }
-      }
-    } catch {}
-    return 0;
-  };
+  const localPosMap = readLocalChapterPositionsForManga(manga.id);
+  const dlLookupMaps = buildDownloadLookupMaps(this.downloads, manga);
   const hasAnyProgress =
     manga.chapters.length > 0
       ? manga.chapters.some(
           (c) =>
             c.isRead ||
             (c.lastPageRead != null && c.lastPageRead > 0) ||
-            getSavedLocalChapterPage(c.number) > 1
+            (localPosMap.get(Math.round(c.number * 100))?.page ?? 0) > 1
         )
       : manga.lastReadChapter > 0 && (manga.lastViewedEpoch ?? 0) > 0;
   const resumeChapterNum = hasAnyProgress
@@ -319,6 +384,7 @@ export function buildMangaDetailHtml(this: YomicApp, manga: MangaItem): string {
           <span class="v1-chapters-count-badge tabular-nums">(${chapters.length})</span>
         </div>
         <div class="v1-chapters-controls">
+          <input id="detailChapterSearchInput" type="search" class="v1-chapter-search-input" placeholder="${escapeXml(this.l('Cari chapter...', 'Find chapter...'))}" value="${escapeXml(this.detailChapterSearch)}" aria-label="${escapeXml(this.l('Cari chapter', 'Find chapter'))}" />
           <!-- 1. Filter Modal Trigger Button -->
           <button id="btnToggleFilterFlyout" class="v1-chapter-ctrl-btn ${this.detailChapterFilter !== 'all' ? 'has-filter' : ''}" title="${escapeXml(this.l('Filter Chapter', 'Filter Chapters'))}" aria-label="${escapeXml(this.l('Filter Chapter', 'Filter Chapters'))}">
             ${getIconSvg('filter', { size: 16 })}
@@ -361,21 +427,10 @@ export function buildMangaDetailHtml(this: YomicApp, manga: MangaItem): string {
               manga.lastReadChapter >= 0 &&
               Math.abs(ch.number - manga.lastReadChapter) < 0.01;
 
-            // Compute saved page progress label ("Hal. 16/25") like Mobile Image 2
-            let savedPage = 0;
-            let savedTotalPages = 0;
-            try {
-              const localRaw = localStorage.getItem(`yomic_ch_pos_${manga.id}_${ch.number}`);
-              if (localRaw) {
-                const parsed = JSON.parse(localRaw);
-                if (typeof parsed.page === 'number' && parsed.page > 0) {
-                  savedPage = parsed.page;
-                }
-                if (typeof parsed.totalPages === 'number' && parsed.totalPages > 0) {
-                  savedTotalPages = parsed.totalPages;
-                }
-              }
-            } catch {}
+            // Compute saved page progress label ("Hal. 16/25") from O(1) pre-indexed localPosMap
+            const localPos = localPosMap.get(Math.round(ch.number * 100));
+            let savedPage = localPos?.page ?? 0;
+            let savedTotalPages = localPos?.totalPages ?? 0;
             if (savedPage <= 0 && ch.lastPageRead && ch.lastPageRead > 0 && ch.lastPageRead <= 1000) {
               savedPage = ch.lastPageRead;
             }
@@ -392,7 +447,7 @@ export function buildMangaDetailHtml(this: YomicApp, manga: MangaItem): string {
                 ? this.l(`Hal. ${savedPage}`, `P. ${savedPage}`)
                 : '';
 
-            const activeDl = findChapterDownloadItem(this.downloads, manga, ch);
+            const activeDl = lookupDownloadForChapter(dlLookupMaps, ch);
             const isEn = document.documentElement.lang === 'en';
             const dlStatusHtml = buildChapterDlStatusHtml(activeDl, isEn);
 
@@ -465,6 +520,12 @@ export function buildMangaDetailHtml(this: YomicApp, manga: MangaItem): string {
                 ${this.detailChapterFilter === 'bookmarked' ? getIconSvg('check', { size: 16, strokeWidth: 2.4 }) : ''}
               </span>
               <span class="v1-setting-select-label">${this.l('Ditandai', 'Bookmarked')}</span>
+            </button>
+            <button type="button" class="v1-setting-select-option ${this.detailChapterFilter === 'downloaded' ? 'selected' : ''}" data-ch-filter="downloaded" role="option" aria-selected="${this.detailChapterFilter === 'downloaded' ? 'true' : 'false'}">
+              <span class="v1-setting-select-check">
+                ${this.detailChapterFilter === 'downloaded' ? getIconSvg('check', { size: 16, strokeWidth: 2.4 }) : ''}
+              </span>
+              <span class="v1-setting-select-label">${this.l('Diunduh', 'Downloaded')}</span>
             </button>
           </div>
         </div>
@@ -1299,7 +1360,25 @@ export function bindMangaDetailEvents(this: YomicApp, manga: MangaItem): void {
       void this.fetchMangaDetailFromBackend(manga.id, manga.url, manga.sourceId, true, manga.sourceName);
     }
   });
-  document.getElementById('btnDownloadAllChapters')?.addEventListener('click', () => {
+  document.getElementById('btnDownloadAllChapters')?.addEventListener('click', async () => {
+    const remaining = manga.chapters.filter((c) => !c.isDownloaded).length;
+    if (remaining === 0) {
+      this.showToast(this.l('Semua chapter komik ini sudah diunduh.', 'All chapters of this comic are already downloaded.'), 'info');
+      return;
+    }
+    const confirmed = await this.showConfirmModal({
+      title: this.l('Unduh Semua Chapter', 'Download All Chapters'),
+      message: this.l(
+        `Tambahkan ${remaining} chapter dari "${manga.title}" ke antrean unduhan?`,
+        `Add ${remaining} chapters of "${manga.title}" to the download queue?`
+      ),
+      confirmText: this.l('Unduh Semua', 'Download All'),
+      cancelText: this.t('modal.cancel'),
+      isDanger: false,
+      icon: 'download-2-line',
+      confirmIcon: 'download-2-line'
+    });
+    if (!confirmed) return;
     this.enqueueDownload(manga, manga.lastReadChapter, 'all');
     this.renderCurrentWorkspace(true);
   });
@@ -1358,10 +1437,21 @@ export function bindMangaDetailEvents(this: YomicApp, manga: MangaItem): void {
   if (!container) return;
   container.querySelectorAll<HTMLButtonElement>('[data-ch-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      this.detailChapterFilter = (btn.dataset.chFilter as 'all' | 'unread' | 'bookmarked') || 'all';
+      this.detailChapterFilter = (btn.dataset.chFilter as 'all' | 'unread' | 'bookmarked' | 'downloaded') || 'all';
       this.isChapterFilterFlyoutOpen = false;
       this.renderCurrentWorkspace(true);
     });
+  });
+  document.getElementById('detailChapterSearchInput')?.addEventListener('input', (ev) => {
+    const input = ev.target as HTMLInputElement;
+    const pos = input.selectionStart ?? input.value.length;
+    this.detailChapterSearch = input.value;
+    this.renderCurrentWorkspace(true);
+    const nextInput = document.getElementById('detailChapterSearchInput') as HTMLInputElement | null;
+    if (nextInput) {
+      nextInput.focus();
+      nextInput.setSelectionRange(pos, pos);
+    }
   });
   document.getElementById('btnToggleChOrder')?.addEventListener('click', () => {
     this.detailChapterAsc = !this.detailChapterAsc;
@@ -1810,6 +1900,7 @@ export function bindMangaDetailEvents(this: YomicApp, manga: MangaItem): void {
     menu.id = 'detailMoreOptionsMenu';
     menu.className = 'v1-context-menu v1-chapter-ctx-menu open';
     menu.setAttribute('role', 'menu');
+    const hasDownloadedChapters = manga.chapters.some((c) => c.isDownloaded);
     menu.innerHTML = `
       <button class="v1-ctx-item" data-detail-more-action="mark-all-read" role="menuitem">
         ${getIconSvg('check-double-line', { size: 16 })}
@@ -1820,6 +1911,15 @@ export function bindMangaDetailEvents(this: YomicApp, manga: MangaItem): void {
         ${getIconSvg('refresh-line', { size: 16 })}
         <span>${this.l(`Reset Semua Progres (Ch. ${lowestChapterNumber})`, `Reset All Progress (Ch. ${lowestChapterNumber})`)}</span>
       </button>
+      ${
+        hasDownloadedChapters
+          ? `<div class="v1-ctx-divider" style="height:1px;background:var(--border-subtle);margin:4px 6px;"></div>
+             <button class="v1-ctx-item danger" data-detail-more-action="delete-all-downloads" role="menuitem">
+               ${getIconSvg('delete-bin-line', { size: 16 })}
+               <span>${this.l('Hapus Semua Unduhan', 'Delete All Downloads')}</span>
+             </button>`
+          : ''
+      }
     `;
 
     document.body.appendChild(menu);
@@ -1827,7 +1927,7 @@ export function bindMangaDetailEvents(this: YomicApp, manga: MangaItem): void {
 
     const rect = triggerBtn.getBoundingClientRect();
     const menuWidth = 268;
-    const menuHeight = 104;
+    const menuHeight = hasDownloadedChapters ? 152 : 104;
     let posX = rect.left;
     let posY = rect.bottom + 6;
     if (posX + menuWidth > window.innerWidth - 10) {
@@ -1889,6 +1989,40 @@ export function bindMangaDetailEvents(this: YomicApp, manga: MangaItem): void {
           this.showToast(this.l(`Semua bab ${manga.title} ditandai sudah dibaca.`, `All chapters of ${manga.title} marked as read.`));
           this.updateSidebarCounters();
           this.renderCurrentWorkspace(true);
+        } else if (action === 'delete-all-downloads') {
+          void this.showConfirmModal({
+            title: this.l('Hapus Semua Unduhan', 'Delete All Downloads'),
+            message: this.l(
+              `Hapus seluruh file chapter terunduh untuk "${manga.title}" dari disk?`,
+              `Delete all downloaded chapter files for "${manga.title}" from disk?`
+            ),
+            confirmText: this.l('Hapus', 'Delete'),
+            cancelText: this.t('modal.cancel'),
+            isDanger: true,
+            icon: 'danger-triangle-linear',
+            confirmIcon: 'trash-bin-trash-linear'
+          }).then((confirmed) => {
+            if (!confirmed) return;
+            manga.chapters.forEach((c) => {
+              c.isDownloaded = false;
+            });
+            manga.downloadedCount = 0;
+            for (let i = this.downloads.length - 1; i >= 0; i--) {
+              if (this.downloads[i].mangaId === manga.id) {
+                this.downloads.splice(i, 1);
+              }
+            }
+            this.updateSidebarCounters();
+            if (this.bridge.isWebViewHost) {
+              void this.bridge
+                .invoke('downloads:delete-manga', { mangaId: manga.id, dbId: manga.dbId })
+                .catch(() => {
+                  this.showToast(this.l('Gagal menghapus unduhan dari disk.', 'Failed to delete downloads from disk.'), 'warning');
+                });
+            }
+            this.showToast(this.l(`Seluruh unduhan chapter untuk ${manga.title} telah dihapus.`, `All chapter downloads for ${manga.title} deleted.`));
+            this.renderCurrentWorkspace(true);
+          });
         } else if (action === 'reset-all-progress') {
           const prevStates = manga.chapters.map((c) => ({ isRead: c.isRead, lastPageRead: c.lastPageRead }));
           const prevUnread = manga.unreadCount;

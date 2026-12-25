@@ -98,14 +98,14 @@ export function buildMangaCoverSvg(manga: MangaItem): string {
       <circle cx="200" cy="220" r="85" fill="${c1}" fill-opacity="0.6" stroke="${c3}" stroke-width="1" stroke-opacity="0.4"/>
       
       <!-- Initials Icon Badge -->
-      <text x="200" y="235" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="44" font-weight="700" fill="#FFFFFF" text-anchor="middle" letter-spacing="2">${escapeXml(initials)}</text>
+      <text x="200" y="235" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="44" font-weight="700" fill="#FFFFFF" text-anchor="middle" letter-spacing="2">${escapeXml(initials)}</text>
       
       <!-- Bottom Title Card -->
       <rect x="24" y="440" width="352" height="136" rx="14" fill="#07111E" fill-opacity="0.85" stroke="${c3}" stroke-width="1" stroke-opacity="0.2"/>
-      <text x="44" y="495" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="600" fill="#F8FAFC">
+      <text x="44" y="495" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="600" fill="#F8FAFC">
         ${safeTitle}
       </text>
-      <text x="44" y="530" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="500" fill="${c3}">
+      <text x="44" y="530" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="500" fill="${c3}">
         ${safeSource}
       </text>
     </svg>
@@ -130,10 +130,10 @@ export function buildComicPageSvg(
       <rect x="40" y="40" width="720" height="1120" rx="16" fill="#131B2E" stroke="#1E293B" stroke-width="2"/>
       <circle cx="400" cy="540" r="48" fill="#1E293B"/>
       <path d="M384 524 L416 524 M400 508 L400 540" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>
-      <text x="400" y="630" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="600" fill="#F8FAFC" text-anchor="middle">
+      <text x="400" y="630" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="600" fill="#F8FAFC" text-anchor="middle">
         ${safeTitle}
       </text>
-      <text x="400" y="665" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" fill="#94A3B8" text-anchor="middle">
+      <text x="400" y="665" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="16" fill="#94A3B8" text-anchor="middle">
         Bab ${chapterNum} • Halaman ${pageIndex} / ${totalPages}
       </text>
     </svg>

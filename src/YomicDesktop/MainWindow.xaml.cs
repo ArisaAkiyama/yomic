@@ -33,40 +33,90 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush DarkCaptionHoverBg = new(Color.FromRgb(36, 36, 36));       // #242424
     private static readonly SolidColorBrush DarkCaptionPressedBg = new(Color.FromRgb(50, 50, 50));     // #323232
 
-    // Ocean Breeze Light Brushes
-    private static readonly SolidColorBrush OceanTitleBg = new(Color.FromRgb(243, 248, 252));       // #F3F8FC
-    private static readonly SolidColorBrush OceanTitleBorder = new(Color.FromRgb(223, 236, 246));   // #DFECF6
-    private static readonly SolidColorBrush OceanPrimaryInk = new(Color.FromRgb(11, 25, 44));       // #0B192C
-    private static readonly SolidColorBrush OceanSecondaryInk = new(Color.FromRgb(71, 96, 122));    // #47607A
-    private static readonly SolidColorBrush OceanMutedInk = new(Color.FromRgb(124, 147, 171));      // #7C93AB
-    private static readonly SolidColorBrush OceanPillBg = new(Color.FromRgb(224, 242, 254));        // #E0F2FE
-    private static readonly SolidColorBrush OceanPillBorder = new(Color.FromRgb(186, 230, 253));    // #BAE6FD
-    private static readonly SolidColorBrush OceanAccentFg = new(Color.FromRgb(0, 102, 204));        // #0066CC
-
-    // Deep-Ocean Dark Reader Brushes (Neutral Dark Aligned)
-    private static readonly SolidColorBrush ReaderTitleBg = new(Color.FromRgb(10, 10, 10));          // #0A0A0A
-    private static readonly SolidColorBrush ReaderTitleBorder = new(Color.FromRgb(34, 34, 34));     // #222222
-    private static readonly SolidColorBrush ReaderPrimaryInk = new(Color.FromRgb(232, 242, 255));   // #E8F2FF
-    private static readonly SolidColorBrush ReaderSecondaryInk = new(Color.FromRgb(148, 176, 208)); // #94B0D0
-    private static readonly SolidColorBrush ReaderMutedInk = new(Color.FromRgb(100, 130, 166));     // #6482A6
-    private static readonly SolidColorBrush ReaderPillBg = new(Color.FromRgb(15, 34, 58));          // #0F223A
-    private static readonly SolidColorBrush ReaderPillBorder = new(Color.FromRgb(29, 62, 102));     // #1D3E66
-    private static readonly SolidColorBrush ReaderAccentFg = new(Color.FromRgb(56, 189, 248));      // #38BDF8
-
     private bool _isFullscreen;
     private WindowState _preFullscreenState = WindowState.Normal;
     private BackendIpcController? _backendController;
+    private bool _isRecoveringWebView;
 
     public MainWindow()
     {
         InitializeComponent();
-        AdaptWindowToMonitorWorkArea();
+        _backendController = new BackendIpcController(this, SendRawJsonToWebUi);
+
+        // Apply initial Light/Dark theme BEFORE first frame paint to eliminate Dark Mode white flash
+        bool initialDark = _backendController.SettingsService.IsDarkMode;
+        ApplyTitleBarVisualsOnly(initialDark);
+        RestoreOrAdaptWindowBounds();
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
         StateChanged += OnWindowStateChanged;
-        _backendController = new BackendIpcController(this, SendRawJsonToWebUi);
+        Closing += OnWindowClosing;
         Closed += (_, _) => _backendController?.Dispose();
+    }
+
+    private void RestoreOrAdaptWindowBounds()
+    {
+        AdaptWindowToMonitorWorkArea();
+
+        var s = _backendController?.SettingsService;
+        if (s == null) return;
+
+        if (double.IsFinite(s.WindowWidth) && double.IsFinite(s.WindowHeight) &&
+            s.WindowWidth >= MinWidth && s.WindowHeight >= MinHeight &&
+            double.IsFinite(s.WindowLeft) && double.IsFinite(s.WindowTop))
+        {
+            double vLeft = SystemParameters.VirtualScreenLeft;
+            double vTop = SystemParameters.VirtualScreenTop;
+            double vRight = vLeft + SystemParameters.VirtualScreenWidth;
+            double vBottom = vTop + SystemParameters.VirtualScreenHeight;
+
+            bool isVisibleOnAnyMonitor =
+                s.WindowLeft + s.WindowWidth > vLeft + 80 &&
+                s.WindowLeft < vRight - 80 &&
+                s.WindowTop + 40 > vTop &&
+                s.WindowTop < vBottom - 60;
+
+            if (isVisibleOnAnyMonitor)
+            {
+                Width = Math.Min(s.WindowWidth, SystemParameters.VirtualScreenWidth);
+                Height = Math.Min(s.WindowHeight, SystemParameters.VirtualScreenHeight);
+                Left = s.WindowLeft;
+                Top = s.WindowTop;
+            }
+        }
+
+        if (s.WindowIsMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        try
+        {
+            var s = _backendController?.SettingsService;
+            if (s != null)
+            {
+                bool isMax = _isFullscreen ? _preFullscreenState == WindowState.Maximized : WindowState == WindowState.Maximized;
+                Rect bounds = (WindowState == WindowState.Normal && !_isFullscreen)
+                    ? new Rect(Left, Top, Width, Height)
+                    : RestoreBounds;
+
+                if (bounds.Width >= MinWidth && bounds.Height >= MinHeight &&
+                    double.IsFinite(bounds.Left) && double.IsFinite(bounds.Top))
+                {
+                    s.WindowLeft = Math.Round(bounds.Left);
+                    s.WindowTop = Math.Round(bounds.Top);
+                    s.WindowWidth = Math.Round(bounds.Width);
+                    s.WindowHeight = Math.Round(bounds.Height);
+                }
+                s.WindowIsMaximized = isMax;
+                s.SaveImmediate();
+            }
+        }
+        catch { }
     }
 
     private void AdaptWindowToMonitorWorkArea()
@@ -90,7 +140,8 @@ public partial class MainWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        bool initialDark = _backendController?.SettingsService.IsDarkMode ?? false;
+        NativeMethods.AttachMinMaxInfoHook(this, () => _isFullscreen);
+        bool initialDark = _backendController?.SettingsService.IsDarkMode ?? true;
         ApplyTitleBarTheme(initialDark);
         UpdateTitleBarStateVisuals();
     }
@@ -114,23 +165,14 @@ public partial class MainWindow : Window
         TitleBarRow.Height = new GridLength(32);
         MainWindowChrome.CaptionHeight = 32;
         MainWindowChrome.ResizeBorderThickness = new Thickness(6);
+        RootLayoutGrid.Margin = new Thickness(0);
 
-        if (WindowState == WindowState.Maximized)
-        {
-            RootLayoutGrid.Margin = new Thickness(7);
-            MaxRestoreIconPath.Data = Geometry.Parse(RestoreGeometryData);
-        }
-        else
-        {
-            RootLayoutGrid.Margin = new Thickness(0);
-            MaxRestoreIconPath.Data = Geometry.Parse(MaximizeGeometryData);
-        }
+        MaxRestoreIconPath.Data = Geometry.Parse(
+            WindowState == WindowState.Maximized ? RestoreGeometryData : MaximizeGeometryData);
     }
 
-    public void ApplyTitleBarTheme(bool isDark, string? contextSubtitle = null)
+    private void ApplyTitleBarVisualsOnly(bool isDark)
     {
-        NativeMethods.ApplyWindowFrameTheme(this, useDarkMode: isDark);
-
         RootLayoutGrid.Background = isDark ? AntigravityCanvasBg : Brushes.White;
         Background = isDark ? AntigravityCanvasBg : Brushes.White;
         TitleBarBorder.Background = isDark ? AntigravityTitleBg : StandardTitleBg;
@@ -156,6 +198,12 @@ public partial class MainWindow : Window
                 ? System.Drawing.Color.FromArgb(255, 16, 16, 16)
                 : System.Drawing.Color.White;
         }
+    }
+
+    public void ApplyTitleBarTheme(bool isDark, string? contextSubtitle = null)
+    {
+        NativeMethods.ApplyWindowFrameTheme(this, useDarkMode: isDark);
+        ApplyTitleBarVisualsOnly(isDark);
     }
 
     public void ToggleFullscreen(bool? forceState = null)
@@ -241,12 +289,23 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            bool isEn = !string.Equals(System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, "id", StringComparison.OrdinalIgnoreCase);
-            MessageBox.Show(
-                isEn ? $"Failed to load Yomic v2 WebView2 engine:\n{ex.Message}" : $"Gagal memuat mesin WebView2 Yomic v2:\n{ex.Message}",
-                "Yomic v2",
-                MessageBoxButton.OK,
+            Yomic.Core.Services.LogService.Error("WebView2", "Failed to initialize WebView2 engine", ex);
+            bool isEn = string.Equals(_backendController?.SettingsService.AppLanguage, "en", StringComparison.OrdinalIgnoreCase);
+            var choice = MessageBox.Show(
+                isEn
+                    ? $"Failed to load Microsoft Edge WebView2 Runtime:\n{ex.Message}\n\nWould you like to open the official Microsoft WebView2 download page?"
+                    : $"Gagal memuat Microsoft Edge WebView2 Runtime:\n{ex.Message}\n\nBuka halaman unduhan resmi Microsoft WebView2 sekarang?",
+                "Yomic",
+                MessageBoxButton.YesNo,
                 MessageBoxImage.Error);
+            if (choice == MessageBoxResult.Yes)
+            {
+                try
+                {
+                    using var proc = Process.Start(new ProcessStartInfo("https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section") { UseShellExecute = true });
+                }
+                catch { }
+            }
         }
     }
 
@@ -289,10 +348,18 @@ public partial class MainWindow : Window
             "--disable-renderer-backgrounding"
         ]);
 
+        string appLang = string.Equals(_backendController?.SettingsService.AppLanguage, "en", StringComparison.OrdinalIgnoreCase)
+            ? "en-US"
+            : "id-ID";
         var envOptions = new CoreWebView2EnvironmentOptions(browserArgs)
         {
-            Language = "id-ID"
+            Language = appLang
         };
+
+        // Overlap DB/extension bootstrap with Chromium WebView2 runtime startup
+        Task<AppBootstrapDto>? preloadTask = _backendController != null
+            ? Task.Run(() => _backendController.BuildBootstrapAsync())
+            : null;
 
         CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(
             browserExecutableFolder: null,
@@ -322,12 +389,14 @@ public partial class MainWindow : Window
         coreWv.NewWindowRequested += OnWebViewNewWindowRequested;
         coreWv.WebMessageReceived += OnWebMessageReceived;
         coreWv.NavigationCompleted += OnWebViewNavigationCompleted;
-                // Build and inject preload bootstrap state BEFORE document runs its scripts!
+        coreWv.ProcessFailed += OnWebViewProcessFailed;
+
+        // Build and inject preload bootstrap state BEFORE document runs its scripts!
         try
         {
-            if (_backendController != null)
+            if (preloadTask != null)
             {
-                var preloadPayload = await _backendController.BuildBootstrapAsync();
+                var preloadPayload = await preloadTask;
                 string preloadJson = JsonSerializer.Serialize(preloadPayload, new JsonSerializerOptions
                 {
                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase
@@ -341,6 +410,43 @@ public partial class MainWindow : Window
         }
 
         coreWv.Navigate($"https://{VirtualHostName}/index.html");
+    }
+
+    private void OnWebViewProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        Yomic.Core.Services.LogService.Error("WebView2", $"WebView2 process failed: Kind={e.ProcessFailedKind}, Reason={e.Reason}");
+        if (_isRecoveringWebView) return;
+        _isRecoveringWebView = true;
+
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                    e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                {
+                    YomicWebView.CoreWebView2?.Reload();
+                }
+                else
+                {
+                    bool isEn = string.Equals(_backendController?.SettingsService.AppLanguage, "en", StringComparison.OrdinalIgnoreCase);
+                    MessageBox.Show(
+                        isEn
+                            ? "The Yomic display engine stopped unexpectedly. Reloading interface..."
+                            : "Mesin tampilan Yomic berhenti secara tak terduga. Memuat ulang antarmuka...",
+                        "Yomic",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    YomicWebView.CoreWebView2?.Navigate($"https://{VirtualHostName}/index.html");
+                }
+                await Task.Delay(1500);
+            }
+            catch { }
+            finally
+            {
+                _isRecoveringWebView = false;
+            }
+        });
     }
 
     private void OnWebViewNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)

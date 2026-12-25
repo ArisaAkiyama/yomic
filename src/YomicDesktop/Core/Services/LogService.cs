@@ -42,10 +42,21 @@ namespace Yomic.Core.Services
 
         private static void ProcessLogQueue()
         {
-            foreach (var line in _logQueue.GetConsumingEnumerable())
+            var batch = new StringBuilder(1024);
+            foreach (var firstLine in _logQueue.GetConsumingEnumerable())
             {
                 try
                 {
+                    batch.Clear();
+                    batch.AppendLine(firstLine);
+                    // Drain any queued bursts into one file write instead of opening/closing per line
+                    int drained = 0;
+                    while (drained < 128 && _logQueue.TryTake(out var nextLine))
+                    {
+                        batch.AppendLine(nextLine);
+                        drained++;
+                    }
+
                     lock (_fileLock)
                     {
                         EnsureDirectory();
@@ -54,12 +65,16 @@ namespace Yomic.Core.Services
                             var info = new FileInfo(LogFilePath);
                             if (info.Length >= MaxFileSizeBytes)
                             {
-                                var backupPath = LogFilePath + ".1";
-                                if (File.Exists(backupPath)) File.Delete(backupPath);
-                                File.Move(LogFilePath, backupPath);
+                                var bak3 = LogFilePath + ".3";
+                                var bak2 = LogFilePath + ".2";
+                                var bak1 = LogFilePath + ".1";
+                                if (File.Exists(bak3)) File.Delete(bak3);
+                                if (File.Exists(bak2)) File.Move(bak2, bak3);
+                                if (File.Exists(bak1)) File.Move(bak1, bak2);
+                                File.Move(LogFilePath, bak1);
                             }
                         }
-                        File.AppendAllText(LogFilePath, line + Environment.NewLine, Encoding.UTF8);
+                        File.AppendAllText(LogFilePath, batch.ToString(), Encoding.UTF8);
                     }
                 }
                 catch { }
@@ -68,7 +83,7 @@ namespace Yomic.Core.Services
 
         private static void Enqueue(string level, string tag, string message, Exception? ex = null)
         {
-            var timestamp = DateTime.Now.ToString("HH:mm:ss.fff");
+            var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
             var formatted = ex != null
                 ? $"[{timestamp}] [{level}] [{tag}] {message}{Environment.NewLine}{ex}"
                 : $"[{timestamp}] [{level}] [{tag}] {message}";

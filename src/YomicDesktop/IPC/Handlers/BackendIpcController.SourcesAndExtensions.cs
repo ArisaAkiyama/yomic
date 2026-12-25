@@ -71,6 +71,7 @@ namespace YomicDesktop.IPC
             if (!success)
             {
                 LogService.Error("BackendIpc", $"Failed to install extension {id}: {msg}");
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(msg) ? $"Gagal memasang ekstensi {id}." : msg);
             }
             return await GetExtensionsDtosAsync(false);
         }
@@ -297,6 +298,8 @@ namespace YomicDesktop.IPC
             using var db = new MangaDbContext();
             var urls = rawItems.Select(m => m.Url).Where(u => !string.IsNullOrEmpty(u)).Distinct().ToList();
             var dbList = await db.Mangas
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(m => m.Chapters)
                 .Include(m => m.Categories)
                 .Include(m => m.Tracks)

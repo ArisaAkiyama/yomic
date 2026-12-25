@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -32,6 +33,8 @@ namespace YomicDesktop.IPC
 
         private static readonly SemaphoreSlim _pageDownloadThrottle = new(6, 6);
         private static readonly SemaphoreSlim _coverDownloadThrottle = new(8, 8);
+        private readonly ConcurrentDictionary<string, Lazy<Task<byte[]?>>> _inFlightCoverFetches = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, Lazy<Task<byte[]?>>> _inFlightPageFetches = new(StringComparer.Ordinal);
 
         // Thread-safe in-memory LRU cache (~48 MB) for instant 0ms scroll-back & chapter reopen
         private const long MaxRamCacheBytes = 48L * 1024 * 1024;
@@ -455,40 +458,48 @@ namespace YomicDesktop.IPC
                 return null;
             }
 
-            await _coverDownloadThrottle.WaitAsync();
+            string coverFlightKey = $"{sourceId}|{rawUrl}";
+            var lazyFetch = _inFlightCoverFetches.GetOrAdd(coverFlightKey, key => new Lazy<Task<byte[]?>>(async () =>
+            {
+                await _coverDownloadThrottle.WaitAsync();
+                try
+                {
+                    var data = await DownloadImageWithHeadersAsync(rawUrl, sourceId);
+                    if (data != null && data.Length > 0)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await WriteFileAtomicAsync(cachedPath, data);
+                            }
+                            catch { }
+                        });
+                    }
+                    else if (mangaId > 0)
+                    {
+                        // Remote fetch failed — serve last known legacy {mangaId}.jpg if available
+                        var idFile = Path.Combine(_coversDir, $"{mangaId}.jpg");
+                        if (File.Exists(idFile))
+                        {
+                            try { return await File.ReadAllBytesAsync(idFile); } catch { }
+                        }
+                    }
+                    return data;
+                }
+                finally
+                {
+                    _coverDownloadThrottle.Release();
+                }
+            }));
+
             try
             {
-                var data = await DownloadImageWithHeadersAsync(rawUrl, sourceId);
-                if (data != null && data.Length > 0)
-                {
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await WriteFileAtomicAsync(cachedPath, data);
-                            if (mangaId > 0)
-                            {
-                                var idFile = Path.Combine(_coversDir, $"{mangaId}.jpg");
-                                await WriteFileAtomicAsync(idFile, data);
-                            }
-                        }
-                        catch { }
-                    });
-                }
-                else if (mangaId > 0)
-                {
-                    // Remote fetch failed — serve last known {mangaId}.jpg if available
-                    var idFile = Path.Combine(_coversDir, $"{mangaId}.jpg");
-                    if (File.Exists(idFile))
-                    {
-                        try { return await File.ReadAllBytesAsync(idFile); } catch { }
-                    }
-                }
-                return data;
+                return await lazyFetch.Value;
             }
             finally
             {
-                _coverDownloadThrottle.Release();
+                _inFlightCoverFetches.TryRemove(new KeyValuePair<string, Lazy<Task<byte[]?>>>(coverFlightKey, lazyFetch));
             }
         }
 
@@ -547,31 +558,39 @@ namespace YomicDesktop.IPC
                 catch { }
             }
 
-            // If not found locally, download from source
+            // If not found locally, download from source (coalesced single-flight per rawUrl)
+            bool downloadedRawNow = false;
             if (rawBytes == null || rawBytes.Length == 0)
             {
-                await _pageDownloadThrottle.WaitAsync();
+                string pageFlightKey = $"{sourceId}|{rawUrl}";
+                var lazyPage = _inFlightPageFetches.GetOrAdd(pageFlightKey, key => new Lazy<Task<byte[]?>>(async () =>
+                {
+                    await _pageDownloadThrottle.WaitAsync();
+                    try
+                    {
+                        return await DownloadImageWithHeadersAsync(rawUrl, sourceId);
+                    }
+                    finally
+                    {
+                        _pageDownloadThrottle.Release();
+                    }
+                }));
                 try
                 {
-                    rawBytes = await DownloadImageWithHeadersAsync(rawUrl, sourceId);
-                    if (rawBytes != null && rawBytes.Length > 0)
-                    {
-                        _ = Task.Run(async () =>
-                        {
-                            await WriteFileAtomicAsync(rawFilePath, rawBytes);
-                        });
-                    }
+                    rawBytes = await lazyPage.Value;
+                    downloadedRawNow = rawBytes != null && rawBytes.Length > 0;
                 }
                 finally
                 {
-                    _pageDownloadThrottle.Release();
+                    _inFlightPageFetches.TryRemove(new KeyValuePair<string, Lazy<Task<byte[]?>>>(pageFlightKey, lazyPage));
                 }
             }
 
             if (rawBytes == null || rawBytes.Length == 0) return null;
 
             byte[] result = rawBytes;
-            if (!CanUseZeroCopyFastPath(rawBytes, shouldCrop, shouldSharpen, shouldOpt))
+            bool isZeroCopy = CanUseZeroCopyFastPath(rawBytes, shouldCrop, shouldSharpen, shouldOpt);
+            if (!isZeroCopy)
             {
                 var opts = new ImageProcessingOptions
                 {
@@ -582,13 +601,23 @@ namespace YomicDesktop.IPC
                 };
                 var sourceBytes = rawBytes;
                 result = await Task.Run(() => _imageProcessor.ProcessPage(sourceBytes, opts));
+                // Persist .raw only when SkiaSharp transformed the image (so toggling image options doesn't re-download)
+                if (downloadedRawNow)
+                {
+                    var rawSnapshot = rawBytes;
+                    _ = Task.Run(async () =>
+                    {
+                        await WriteFileAtomicAsync(rawFilePath, rawSnapshot);
+                    });
+                }
             }
 
             PutRamCache(cacheKey, result);
 
+            var finalSnapshot = result;
             _ = Task.Run(async () =>
             {
-                await WriteFileAtomicAsync(cacheFilePath, result);
+                await WriteFileAtomicAsync(cacheFilePath, finalSnapshot);
             });
 
             return result;

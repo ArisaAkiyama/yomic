@@ -291,7 +291,7 @@ export function openReader(this: YomicApp, mangaId: string, chapterNumber: numbe
     if (bookmarkIconSlot) {
       bookmarkIconSlot.innerHTML = getIconSvg(isBookmarked ? 'bookmark-fill' : 'bookmark-line', { size: 17 });
     } else {
-      bookmarkBtn.innerHTML = getIconSvg(isBookmarked ? 'bookmark-fill' : 'bookmark-line', { size: 17 });
+      bookmarkBtn.innerHTML = getIconSvg(isBookmarked ? 'bookmark-fill' : 'bookmark-line', { size: 19 });
     }
     if (bookmarkLabel) {
       bookmarkLabel.textContent = labelText;
@@ -724,6 +724,26 @@ export function renderReaderPages(this: YomicApp): void {
       );
     }
 
+    const mangaObj = this.mangaList.find((m) => m.id === this.readerMangaId);
+    const nextChapterObj = mangaObj?.chapters
+      ? mangaObj.chapters
+          .filter((c) => c.number > this.readerChapterNumber)
+          .sort((a, b) => a.number - b.number)[0] || null
+      : null;
+    pagesHtml.push(`
+      <div class="reader-end-chapter-card" id="readerEndChapterCard">
+        <div class="reader-end-chapter-meta">${this.l(`Akhir Chapter ${this.readerChapterNumber}`, `End of Chapter ${this.readerChapterNumber}`)}</div>
+        ${
+          nextChapterObj
+            ? `<button type="button" id="btnReaderWebtoonNextCh" class="reader-end-chapter-btn">
+                 <span>${this.l(`Lanjut ke Chapter ${nextChapterObj.number}`, `Next: Chapter ${nextChapterObj.number}`)}</span>
+                 ${getIconSvg('arrow-right-linear', { size: 16 })}
+               </button>`
+            : `<div class="reader-end-chapter-done">${this.l('Anda sudah mencapai chapter terbaru.', 'You have reached the latest chapter.')}</div>`
+        }
+      </div>
+    `);
+
     const hasInitialRestore = this.targetRestorePercent > 0;
     const targetPercent = hasInitialRestore
       ? this.targetRestorePercent
@@ -744,6 +764,10 @@ export function renderReaderPages(this: YomicApp): void {
     }
 
     pagesContainer.innerHTML = pagesHtml.join('');
+    document.getElementById('btnReaderWebtoonNextCh')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.stepReaderChapter(1);
+    });
     this.readerPageWrappers = Array.from(pagesContainer.querySelectorAll<HTMLElement>('.reader-page-item'));
 
     if (targetPercent > 0) {
@@ -872,7 +896,10 @@ export function updateReaderPageIndicator(this: YomicApp): void {
 }
 
 export function adjustReaderZoom(this: YomicApp, delta: number): void {
-  this.readerZoomPercent = Math.max(60, Math.min(150, this.readerZoomPercent + delta));
+  this.readerZoomPercent = Math.max(60, Math.min(250, this.readerZoomPercent + delta));
+  try {
+    localStorage.setItem('yomic_reader_zoom', String(this.readerZoomPercent));
+  } catch {}
   const zoomLabel = document.getElementById('readerZoomLabel');
   const zoomSlider = document.getElementById('readerZoomSlider') as HTMLInputElement | null;
   if (zoomLabel) zoomLabel.textContent = `${this.readerZoomPercent}%`;
@@ -1173,9 +1200,9 @@ export function renderReaderChapterDropdown(this: YomicApp): void {
 
 export function toggleReaderAutoScroll(this: YomicApp): void {
   const btn = document.getElementById('btnAutoScroll');
+  const meta = document.getElementById('readerAutoScrollMeta');
   if (this.readerAutoScrollTimer !== null) {
     this.stopReaderAutoScroll();
-    btn?.classList.remove('active');
     this.showToast(this.l('Gulir otomatis dimatikan.', 'Auto-scroll stopped.'));
     return;
   }
@@ -1183,26 +1210,41 @@ export function toggleReaderAutoScroll(this: YomicApp): void {
     this.showToast(this.l('Gulir otomatis hanya tersedia di mode Webtoon.', 'Auto-scroll is only available in Webtoon mode.'), 'warning');
     return;
   }
+  document.getElementById('readerMoreFlyoutMenu')?.classList.remove('open');
+  document.getElementById('btnReaderMoreFlyout')?.classList.remove('active');
   btn?.classList.add('active');
+  if (meta) meta.textContent = this.l('Aktif', 'On');
   const scrollArea = document.getElementById('readerCanvasScroll');
-  this.readerAutoScrollTimer = window.setInterval(() => {
-    if (!this.isReaderOpen || this.readerMode !== 'webtoon') {
+  let lastTs = performance.now();
+  const pxPerSec = 190;
+  const tick = (now: number): void => {
+    if (this.readerAutoScrollTimer === null || !this.isReaderOpen || this.readerMode !== 'webtoon') {
       this.stopReaderAutoScroll();
       return;
     }
+    const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+    lastTs = now;
     if (scrollArea) {
-      scrollArea.scrollBy({ top: 3, behavior: 'auto' });
+      scrollArea.scrollTop += pxPerSec * dt;
+      if (scrollArea.scrollTop + scrollArea.clientHeight >= scrollArea.scrollHeight - 2) {
+        this.stopReaderAutoScroll();
+        return;
+      }
     }
-  }, 16);
+    this.readerAutoScrollTimer = window.requestAnimationFrame(tick);
+  };
+  this.readerAutoScrollTimer = window.requestAnimationFrame(tick);
   this.showToast(this.l('Gulir otomatis aktif (tekan S untuk berhenti).', 'Auto-scroll active (press S to stop).'));
 }
 
 export function stopReaderAutoScroll(this: YomicApp): void {
   if (this.readerAutoScrollTimer !== null) {
-    window.clearInterval(this.readerAutoScrollTimer);
+    window.cancelAnimationFrame(this.readerAutoScrollTimer);
     this.readerAutoScrollTimer = null;
   }
   document.getElementById('btnAutoScroll')?.classList.remove('active');
+  const meta = document.getElementById('readerAutoScrollMeta');
+  if (meta) meta.textContent = 'S';
 }
 
 export function bindReaderShellEvents(this: YomicApp): void {
@@ -1212,14 +1254,16 @@ export function bindReaderShellEvents(this: YomicApp): void {
     if (this.readerMode === 'webtoon') {
       this.stepReaderChapter(-1);
     } else {
-      this.stepReaderPage(-1);
+      const isRtl = this.settings.readingDirection === 'rtl';
+      this.stepReaderPage(isRtl ? 1 : -1);
     }
   });
   document.getElementById('btnNextChapter')?.addEventListener('click', () => {
     if (this.readerMode === 'webtoon') {
       this.stepReaderChapter(1);
     } else {
-      this.stepReaderPage(1);
+      const isRtl = this.settings.readingDirection === 'rtl';
+      this.stepReaderPage(isRtl ? -1 : 1);
     }
   });
   document.getElementById('btnReaderRefresh')?.addEventListener('click', () => {
@@ -1246,7 +1290,7 @@ export function bindReaderShellEvents(this: YomicApp): void {
       if (bookmarkIconSlot) {
         bookmarkIconSlot.innerHTML = getIconSvg(chObj.isBookmarked ? 'bookmark-fill' : 'bookmark-line', { size: 17 });
       } else {
-        bookmarkBtn.innerHTML = getIconSvg(chObj.isBookmarked ? 'bookmark-fill' : 'bookmark-line', { size: 17 });
+        bookmarkBtn.innerHTML = getIconSvg(chObj.isBookmarked ? 'bookmark-fill' : 'bookmark-line', { size: 19 });
       }
       if (bookmarkLabel) {
         bookmarkLabel.textContent = labelText;
@@ -1276,6 +1320,7 @@ export function bindReaderShellEvents(this: YomicApp): void {
     ev.stopPropagation();
     const chSheet = document.getElementById('readerChapterSheetMenu');
     const chDockBtn = document.getElementById('btnReaderChapterListDock');
+    const moreBtn = document.getElementById('btnReaderMoreFlyout');
     document.getElementById('readerChapterDropdownMenu')?.classList.remove('open');
     document.getElementById('btnReaderChapterDropdown')?.classList.remove('active');
     document.getElementById('readerModeFlyoutMenu')?.classList.remove('open');
@@ -1283,9 +1328,9 @@ export function bindReaderShellEvents(this: YomicApp): void {
     document.getElementById('readerImageFlyoutMenu')?.classList.remove('open');
     document.getElementById('btnReaderImageFlyout')?.classList.remove('active');
     document.getElementById('readerMoreFlyoutMenu')?.classList.remove('open');
-    document.getElementById('btnReaderMoreFlyout')?.classList.remove('active');
     const isOpen = chSheet?.classList.toggle('open') ?? false;
     chDockBtn?.classList.toggle('active', isOpen);
+    moreBtn?.classList.toggle('active', isOpen);
     if (isOpen) {
       this.renderReaderChapterDropdown();
     }
@@ -1358,9 +1403,9 @@ export function bindReaderShellEvents(this: YomicApp): void {
     imgFlyoutMenu?.classList.remove('open');
     imgFlyoutBtn?.classList.remove('active');
     moreFlyoutMenu?.classList.remove('open');
-    moreFlyoutBtn?.classList.remove('active');
     const isOpen = modeFlyoutMenu?.classList.toggle('open') ?? false;
     modeFlyoutBtn.classList.toggle('active', isOpen);
+    moreFlyoutBtn?.classList.toggle('active', isOpen);
   });
   modeFlyoutMenu?.addEventListener('click', (ev) => ev.stopPropagation());
   zoomFlyoutBtn?.addEventListener('click', (ev) => {
@@ -1389,9 +1434,9 @@ export function bindReaderShellEvents(this: YomicApp): void {
     zoomFlyoutMenu?.classList.remove('open');
     zoomFlyoutBtn?.classList.remove('active');
     moreFlyoutMenu?.classList.remove('open');
-    moreFlyoutBtn?.classList.remove('active');
     const isOpen = imgFlyoutMenu?.classList.toggle('open') ?? false;
     imgFlyoutBtn.classList.toggle('active', isOpen);
+    moreFlyoutBtn?.classList.toggle('active', isOpen);
     if (isOpen) {
       syncImageFlyoutToggles();
     }
@@ -1400,6 +1445,10 @@ export function bindReaderShellEvents(this: YomicApp): void {
 
   moreFlyoutBtn?.addEventListener('click', (ev) => {
     ev.stopPropagation();
+    const hadSubSheetOpen =
+      Boolean(modeFlyoutMenu?.classList.contains('open')) ||
+      Boolean(imgFlyoutMenu?.classList.contains('open')) ||
+      Boolean(document.getElementById('readerChapterSheetMenu')?.classList.contains('open'));
     chDropdownMenu?.classList.remove('open');
     chDropdownBtn?.classList.remove('active');
     document.getElementById('readerChapterSheetMenu')?.classList.remove('open');
@@ -1410,10 +1459,29 @@ export function bindReaderShellEvents(this: YomicApp): void {
     zoomFlyoutBtn?.classList.remove('active');
     imgFlyoutMenu?.classList.remove('open');
     imgFlyoutBtn?.classList.remove('active');
+    if (hadSubSheetOpen) {
+      moreFlyoutMenu?.classList.remove('open');
+      moreFlyoutBtn.classList.remove('active');
+      return;
+    }
     const isOpen = moreFlyoutMenu?.classList.toggle('open') ?? false;
     moreFlyoutBtn.classList.toggle('active', isOpen);
   });
   moreFlyoutMenu?.addEventListener('click', (ev) => ev.stopPropagation());
+
+  document.querySelectorAll<HTMLButtonElement>('[data-reader-sheet-back]').forEach((backBtn) => {
+    backBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      document.getElementById('readerChapterSheetMenu')?.classList.remove('open');
+      document.getElementById('btnReaderChapterListDock')?.classList.remove('active');
+      modeFlyoutMenu?.classList.remove('open');
+      modeFlyoutBtn?.classList.remove('active');
+      imgFlyoutMenu?.classList.remove('open');
+      imgFlyoutBtn?.classList.remove('active');
+      moreFlyoutMenu?.classList.add('open');
+      moreFlyoutBtn?.classList.add('active');
+    });
+  });
 
   const appendCacheBustParam = (rawUrl: string, timestamp: number): string => {
     if (!rawUrl) return rawUrl;
@@ -1552,24 +1620,63 @@ export function bindReaderShellEvents(this: YomicApp): void {
     this.stepReaderPage(isRtl ? -1 : 1);
   });
 
-  // 3-Zone Click/Tap System & Auto-Hide on Scroll (Standard Mihon / Tachiyomi)
+  // 3-Zone Click/Tap System, Click-Drag Pan (when zoomed > 100%), Ctrl+Wheel Zoom & Double-Click Zoom
   const readerCanvas = document.getElementById('readerCanvasScroll');
   let isCanvasDragging = false;
+  let isPanningCanvas = false;
   let canvasDownX = 0;
   let canvasDownY = 0;
+  let panStartScrollLeft = 0;
+  let panStartScrollTop = 0;
   readerCanvas?.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
     canvasDownX = ev.clientX;
     canvasDownY = ev.clientY;
     isCanvasDragging = false;
+    isPanningCanvas = this.readerZoomPercent > 100;
+    if (isPanningCanvas && readerCanvas) {
+      panStartScrollLeft = readerCanvas.scrollLeft;
+      panStartScrollTop = readerCanvas.scrollTop;
+      readerCanvas.style.cursor = 'grabbing';
+    }
   });
   readerCanvas?.addEventListener('mousemove', (ev) => {
-    if (Math.abs(ev.clientX - canvasDownX) > 8 || Math.abs(ev.clientY - canvasDownY) > 8) {
+    const dx = ev.clientX - canvasDownX;
+    const dy = ev.clientY - canvasDownY;
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
       isCanvasDragging = true;
     }
+    if (isPanningCanvas && (ev.buttons & 1) === 1 && readerCanvas) {
+      readerCanvas.scrollLeft = panStartScrollLeft - dx;
+      readerCanvas.scrollTop = panStartScrollTop - dy;
+    }
+  });
+  window.addEventListener('mouseup', () => {
+    if (isPanningCanvas && readerCanvas) {
+      readerCanvas.style.cursor = '';
+    }
+    isPanningCanvas = false;
+  });
+  readerCanvas?.addEventListener(
+    'wheel',
+    (ev: WheelEvent) => {
+      if (!this.isReaderOpen || !ev.ctrlKey) return;
+      ev.preventDefault();
+      this.adjustReaderZoom(ev.deltaY < 0 ? 10 : -10);
+    },
+    { passive: false }
+  );
+  readerCanvas?.addEventListener('dblclick', (ev: MouseEvent) => {
+    if (!this.isReaderOpen) return;
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('button, a, input')) return;
+    const targetZoom = this.readerZoomPercent > 110 ? 100 : 160;
+    this.adjustReaderZoom(targetZoom - this.readerZoomPercent);
   });
   readerCanvas?.addEventListener('click', (ev) => {
     chDropdownMenu?.classList.remove('open');
     chDropdownBtn?.classList.remove('active');
+    chDropdownBtn?.setAttribute('aria-expanded', 'false');
     document.getElementById('readerChapterSheetMenu')?.classList.remove('open');
     document.getElementById('btnReaderChapterListDock')?.classList.remove('active');
     modeFlyoutMenu?.classList.remove('open');
@@ -1580,6 +1687,7 @@ export function bindReaderShellEvents(this: YomicApp): void {
     imgFlyoutBtn?.classList.remove('active');
     moreFlyoutMenu?.classList.remove('open');
     moreFlyoutBtn?.classList.remove('active');
+    moreFlyoutBtn?.setAttribute('aria-expanded', 'false');
     if (isCanvasDragging) {
       return;
     }
@@ -1688,8 +1796,12 @@ export function bindReaderShellEvents(this: YomicApp): void {
   const readerScrubberEl = document.getElementById('readerPageScrubber');
   const TOP_HUD_TRIGGER_ZONE = 65;
   const BOTTOM_HUD_TRIGGER_ZONE = 90;
+  let lastHudMouseMoveTs = 0;
   readerOverlayEl?.addEventListener('mousemove', (ev: MouseEvent) => {
     if (!this.isReaderOpen) return;
+    const now = performance.now();
+    if (now - lastHudMouseMoveTs < 120) return;
+    lastHudMouseMoveTs = now;
     const isNearTop = ev.clientY <= TOP_HUD_TRIGGER_ZONE;
     const isNearBottom = ev.clientY >= window.innerHeight - BOTTOM_HUD_TRIGGER_ZONE;
     if (isNearTop || isNearBottom) {

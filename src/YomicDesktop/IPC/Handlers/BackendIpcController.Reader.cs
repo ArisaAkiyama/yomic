@@ -365,40 +365,28 @@ namespace YomicDesktop.IPC
                 {
                     _mangaLastTotalPagesCache[manga.Id] = totalPages;
                 }
-                await LibraryService.SaveLastPageReadAsync(chapterUrl, storedValue, manga?.Id ?? 0, chapterNumber);
-                if (markRead && manga != null)
+
+                // Auto-delete downloaded chapter files before atomic DB commit if completed
+                string? autoDeletedChapterUrl = null;
+                if (isCompleted && manga != null && SettingsService.AutoDeleteAfterRead)
                 {
-                    await LibraryService.SetChapterReadStatusAsync(
-                        chapterUrl,
-                        true,
-                        manga.Source,
-                        manga.Url,
-                        $"Chapter {chapterNumber}",
-                        chapterNumber);
-                }
-                // Only mark earlier chapters read & auto-delete downloaded chapter files when the chapter was ACTUALLY completed
-                if (isCompleted && manga != null)
-                {
-                    await LibraryService.MarkChaptersBeforeAsReadAsync(manga, chapterNumber);
-                    if (SettingsService.AutoDeleteAfterRead)
+                    var finishedChapter = manga.Chapters?.FirstOrDefault(c =>
+                        (!string.IsNullOrEmpty(chapterUrl) && string.Equals(c.Url, chapterUrl, StringComparison.OrdinalIgnoreCase)) ||
+                        Math.Abs(c.ChapterNumber - chapterNumber) < 0.01f);
+                    if (finishedChapter != null && DownloadPathService.IsChapterDownloaded(manga, finishedChapter))
                     {
-                        var finishedChapter = manga.Chapters?.FirstOrDefault(c =>
-                            (!string.IsNullOrEmpty(chapterUrl) && string.Equals(c.Url, chapterUrl, StringComparison.OrdinalIgnoreCase)) ||
-                            Math.Abs(c.ChapterNumber - chapterNumber) < 0.01f);
-                        if (finishedChapter != null && DownloadPathService.IsChapterDownloaded(manga, finishedChapter))
+                        if (DownloadPathService.DeleteDownloadedChapter(manga, finishedChapter))
                         {
-                            if (DownloadPathService.DeleteDownloadedChapter(manga, finishedChapter))
+                            finishedChapter.IsDownloaded = false;
+                            if (!string.IsNullOrEmpty(finishedChapter.Url))
                             {
-                                finishedChapter.IsDownloaded = false;
-                                if (!string.IsNullOrEmpty(finishedChapter.Url))
-                                {
-                                    await LibraryService.UpdateChapterDownloadStatusByUrlAsync(finishedChapter.Url, false, manga.Id);
-                                }
+                                autoDeletedChapterUrl = finishedChapter.Url;
                             }
                         }
                     }
                 }
-                // Update Manga.LastViewed, History & MAL track atomically inside one transaction + lock
+
+                // Commit LastPageRead, Read, earlier-chapter mark-read, Manga.LastViewed, History & MAL track in ONE atomic transaction
                 (long RemoteId, string Status, int ChaptersRead, int Score)? pendingMalSync = null;
                 await _readerProgressDbLock.WaitAsync();
                 try
@@ -406,19 +394,72 @@ namespace YomicDesktop.IPC
                     using var db = new MangaDbContext();
                     await using var tx = await db.Database.BeginTransactionAsync();
                     long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    if (manga != null && manga.Id > 0)
+                    long resolvedMangaId = manga?.Id ?? 0;
+
+                    if (resolvedMangaId > 0)
                     {
-                        var dbManga = await db.Mangas.FindAsync(manga.Id);
+                        var dbManga = await db.Mangas.FindAsync(resolvedMangaId);
                         if (dbManga != null)
                         {
                             dbManga.LastViewed = now;
                         }
                     }
-                    var dbCh = manga != null && manga.Id > 0
-                        ? await db.Chapters.FirstOrDefaultAsync(c => c.MangaId == manga.Id && c.Url == chapterUrl)
-                        : await db.Chapters.FirstOrDefaultAsync(c => c.Url == chapterUrl);
+
+                    Chapter? dbCh = null;
+                    if (resolvedMangaId > 0 && !string.IsNullOrEmpty(chapterUrl))
+                    {
+                        dbCh = await db.Chapters.FirstOrDefaultAsync(c => c.MangaId == resolvedMangaId && c.Url == chapterUrl);
+                    }
+                    if (dbCh == null && resolvedMangaId > 0 && chapterNumber >= 0)
+                    {
+                        dbCh = await db.Chapters.FirstOrDefaultAsync(c =>
+                            c.MangaId == resolvedMangaId &&
+                            c.ChapterNumber >= chapterNumber - 0.01f &&
+                            c.ChapterNumber <= chapterNumber + 0.01f);
+                    }
+                    if (dbCh == null && !string.IsNullOrEmpty(chapterUrl))
+                    {
+                        dbCh = await db.Chapters.FirstOrDefaultAsync(c => c.Url == chapterUrl);
+                    }
+
+                    if (dbCh == null && markRead && manga != null && !string.IsNullOrEmpty(chapterUrl))
+                    {
+                        var existingManga = resolvedMangaId > 0
+                            ? await db.Mangas.FindAsync(resolvedMangaId)
+                            : await db.Mangas.FirstOrDefaultAsync(m => m.Source == manga.Source && m.Url == manga.Url);
+                        if (existingManga != null)
+                        {
+                            resolvedMangaId = existingManga.Id;
+                            existingManga.LastViewed = now;
+                            dbCh = new Chapter
+                            {
+                                MangaId = existingManga.Id,
+                                Url = chapterUrl,
+                                Name = $"Chapter {chapterNumber}",
+                                ChapterNumber = chapterNumber,
+                                Read = true,
+                                LastPageRead = storedValue,
+                                DateFetch = now
+                            };
+                            db.Chapters.Add(dbCh);
+                            await db.SaveChangesAsync();
+                        }
+                    }
+
                     if (dbCh != null)
                     {
+                        dbCh.LastPageRead = storedValue;
+                        if (markRead)
+                        {
+                            dbCh.Read = true;
+                            dbCh.IsNew = false;
+                        }
+                        if (!string.IsNullOrEmpty(autoDeletedChapterUrl) &&
+                            string.Equals(dbCh.Url, autoDeletedChapterUrl, StringComparison.OrdinalIgnoreCase))
+                        {
+                            dbCh.IsDownloaded = false;
+                        }
+
                         var hist = await db.History.FirstOrDefaultAsync(h => h.ChapterId == dbCh.Id);
                         long deltaMs = sessionReadSeconds * 1000L;
                         if (hist != null)
@@ -442,9 +483,19 @@ namespace YomicDesktop.IPC
                             });
                         }
                     }
-                    if (markRead && manga != null && manga.Id > 0)
+
+                    if (isCompleted && resolvedMangaId > 0)
                     {
-                        var track = await db.Tracks.FirstOrDefaultAsync(t => t.MangaId == manga.Id && t.TrackerName == "MyAnimeList");
+                        await db.Chapters
+                            .Where(c => c.MangaId == resolvedMangaId && c.ChapterNumber < chapterNumber && !c.Read)
+                            .ExecuteUpdateAsync(s => s
+                                .SetProperty(c => c.Read, true)
+                                .SetProperty(c => c.IsNew, false));
+                    }
+
+                    if (markRead && resolvedMangaId > 0)
+                    {
+                        var track = await db.Tracks.FirstOrDefaultAsync(t => t.MangaId == resolvedMangaId && t.TrackerName == "MyAnimeList");
                         if (track != null && (int)chapterNumber > track.LastChapterRead)
                         {
                             track.LastChapterRead = (int)chapterNumber;
@@ -457,7 +508,10 @@ namespace YomicDesktop.IPC
                     await db.SaveChangesAsync();
                     await tx.CommitAsync();
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    LogService.Warning("ReaderProgress", $"Atomic progress save failed: {ex.Message}");
+                }
                 finally
                 {
                     _readerProgressDbLock.Release();

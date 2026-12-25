@@ -12,9 +12,10 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>Yomic</AssemblyName>
     <RootNamespace>YomicDesktop</RootNamespace>
-    <Version>2.6.3</Version>
-    <FileVersion>2.6.3.0</FileVersion>
-    <AssemblyVersion>2.6.3.0</AssemblyVersion>
+    <Version>2.7.0</Version>
+    <FileVersion>2.7.0.0</FileVersion>
+    <AssemblyVersion>2.7.0.0</AssemblyVersion>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Title>Yomic v2</Title>
     <Company>ArisaAkiyama</Company>
     <Product>Yomic Desktop v2</Product>
@@ -48,7 +49,6 @@
     <PackageReference Include="SkiaSharp" Version="2.88.9" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="2.88.9" />
     <PackageReference Include="Polly" Version="8.6.5" />
-    <PackageReference Include="PuppeteerSharp" Version="21.1.1" />
     <PackageReference Include="Microsoft.TypeScript.MSBuild" Version="5.7.1">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -125,6 +125,12 @@
           DestinationFiles="$(PublishDir)Assets\app.ico"
           Condition="'$(PublishDir)' != ''"
           SkipUnchangedFiles="true" />
+    <!-- Strip unneeded WebView2 IntelliSense XML docs and unused WinForms adapter from Release publish -->
+    <ItemGroup Condition="'$(PublishDir)' != ''">
+      <UnusedPublishFiles Include="$(PublishDir)Microsoft.Web.WebView2.*.xml" />
+      <UnusedPublishFiles Include="$(PublishDir)Microsoft.Web.WebView2.WinForms.dll" />
+    </ItemGroup>
+    <Delete Files="@(UnusedPublishFiles)" Condition="'$(PublishDir)' != ''" />
   </Target>
 
   <Target Name="SyncToDistYomicV2" AfterTargets="CopyCompiledTypeScriptToOutput" Condition="'$(Configuration)' == 'Release' And '$(SkipDistSync)' != 'true' And Exists('$(MSBuildProjectDirectory)\..\..\dist\Yomic_v2')">

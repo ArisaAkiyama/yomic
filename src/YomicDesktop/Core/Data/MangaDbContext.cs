@@ -286,9 +286,14 @@ namespace Yomic.Core.Data
                             idxCmd.CommandText = @"
                                 CREATE INDEX IF NOT EXISTS IX_Mangas_Source_Url ON Mangas (Source, Url);
                                 CREATE INDEX IF NOT EXISTS IX_Mangas_Favorite ON Mangas (Favorite);
+                                CREATE INDEX IF NOT EXISTS IX_Mangas_LastViewed ON Mangas (LastViewed);
                                 CREATE INDEX IF NOT EXISTS IX_Chapters_MangaId_Url ON Chapters (MangaId, Url);
                                 CREATE INDEX IF NOT EXISTS IX_Chapters_DateFetch ON Chapters (DateFetch);
+                                CREATE INDEX IF NOT EXISTS IX_Chapters_MangaId_IsDownloaded ON Chapters (MangaId, IsDownloaded);
+                                CREATE INDEX IF NOT EXISTS IX_Chapters_MangaId_ChapterNumber ON Chapters (MangaId, ChapterNumber);
+                                CREATE INDEX IF NOT EXISTS IX_Chapters_IsNew ON Chapters (IsNew);
                                 CREATE INDEX IF NOT EXISTS IX_History_MangaId_LastRead ON History (MangaId, LastRead);
+                                CREATE INDEX IF NOT EXISTS IX_History_LastRead ON History (LastRead);
                             ";
                             idxCmd.ExecuteNonQuery();
                             indexesOk = true;
@@ -413,17 +418,51 @@ namespace Yomic.Core.Data
             modelBuilder.Entity<Manga>()
                 .HasIndex(m => m.Favorite)
                 .HasDatabaseName("IX_Mangas_Favorite");
+            modelBuilder.Entity<Manga>()
+                .HasIndex(m => m.LastViewed)
+                .HasDatabaseName("IX_Mangas_LastViewed");
             modelBuilder.Entity<Chapter>()
                 .HasIndex(c => new { c.MangaId, c.Url })
                 .HasDatabaseName("IX_Chapters_MangaId_Url");
             modelBuilder.Entity<Chapter>()
                 .HasIndex(c => c.DateFetch)
                 .HasDatabaseName("IX_Chapters_DateFetch");
+            modelBuilder.Entity<Chapter>()
+                .HasIndex(c => new { c.MangaId, c.IsDownloaded })
+                .HasDatabaseName("IX_Chapters_MangaId_IsDownloaded");
+            modelBuilder.Entity<Chapter>()
+                .HasIndex(c => new { c.MangaId, c.ChapterNumber })
+                .HasDatabaseName("IX_Chapters_MangaId_ChapterNumber");
+            modelBuilder.Entity<Chapter>()
+                .HasIndex(c => c.IsNew)
+                .HasDatabaseName("IX_Chapters_IsNew");
             modelBuilder.Entity<History>()
                 .HasIndex(h => new { h.MangaId, h.LastRead })
                 .HasDatabaseName("IX_History_MangaId_LastRead");
+            modelBuilder.Entity<History>()
+                .HasIndex(h => h.LastRead)
+                .HasDatabaseName("IX_History_LastRead");
 
             base.OnModelCreating(modelBuilder);
+        }
+
+        public static void OptimizeAndCheckpointSafe(string? customDbPath = null)
+        {
+            try
+            {
+                using var ctx = string.IsNullOrWhiteSpace(customDbPath)
+                    ? new MangaDbContext()
+                    : new MangaDbContext(customDbPath);
+                var conn = ctx.Database.GetDbConnection();
+                if (conn.State != System.Data.ConnectionState.Open)
+                {
+                    ctx.Database.OpenConnection();
+                }
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);";
+                cmd.ExecuteNonQuery();
+            }
+            catch { }
         }
     }
 
@@ -431,6 +470,15 @@ namespace Yomic.Core.Data
     {
         // busy_timeout MUST be configured FIRST before journal_mode=WAL so parallel burst opens never throw SQLITE_BUSY
         internal const string PragmaSql = "PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-10000; PRAGMA temp_store=MEMORY;";
+        private const string PerOpenPragmaSql = "PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-10000; PRAGMA temp_store=MEMORY;";
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _walInitializedPaths =
+            new(System.StringComparer.OrdinalIgnoreCase);
+
+        private string GetEffectivePragmaSql()
+        {
+            if (string.IsNullOrWhiteSpace(_dbPath)) return PragmaSql;
+            return _walInitializedPaths.TryAdd(_dbPath, 0) ? PragmaSql : PerOpenPragmaSql;
+        }
 
         private readonly string _dbPath;
         private readonly bool _bypassMaintenanceBarrier;
@@ -505,11 +553,12 @@ namespace Yomic.Core.Data
             try
             {
                 using var command = connection.CreateCommand();
-                command.CommandText = PragmaSql;
+                command.CommandText = GetEffectivePragmaSql();
                 command.ExecuteNonQuery();
             }
             catch
             {
+                if (!string.IsNullOrWhiteSpace(_dbPath)) _walInitializedPaths.TryRemove(_dbPath, out _);
                 ReleaseLease(connection);
                 throw;
             }
@@ -520,11 +569,12 @@ namespace Yomic.Core.Data
             try
             {
                 using var command = connection.CreateCommand();
-                command.CommandText = PragmaSql;
+                command.CommandText = GetEffectivePragmaSql();
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
             {
+                if (!string.IsNullOrWhiteSpace(_dbPath)) _walInitializedPaths.TryRemove(_dbPath, out _);
                 ReleaseLease(connection);
                 throw;
             }

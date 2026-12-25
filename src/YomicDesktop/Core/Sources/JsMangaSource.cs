@@ -170,7 +170,7 @@ namespace Yomic.Core.Sources
                     ((_name ?? "").Contains("MangaDex", StringComparison.OrdinalIgnoreCase) ||
                      (_baseUrl ?? "").Contains("mangadex.org", StringComparison.OrdinalIgnoreCase)))
                 {
-                    _userAgent = "Yomic/1.0.3";
+                    _userAgent = $"Yomic/{Yomic.Core.Services.UpdateService.CURRENT_VERSION}";
                 }
 
                 if (obj.HasProperty("genres"))
@@ -322,6 +322,7 @@ namespace Yomic.Core.Sources
                     return new JsResponse { body = "Blocked unsafe URL.", status = 403 };
                 }
 
+                ApplyPerHostRateLimit(validatedUri);
                 var method = HttpMethod.Get;
                 var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 string? postBody = null;
@@ -385,119 +386,169 @@ namespace Yomic.Core.Sources
                 using var response = SendWithSafeRedirectsAsync(
                     validatedUri,
                     method,
-                    (hopUri, hopMethod, isCrossOrigin) =>
-                    {
-                        var request = new HttpRequestMessage(hopMethod, hopUri)
-                        {
-                            Version = System.Net.HttpVersion.Version20,
-                            VersionPolicy = System.Net.Http.HttpVersionPolicy.RequestVersionOrLower
-                        };
-
-                        string? requestedContentType = null;
-                        bool hasExplicitCookie = false;
-                        bool hasExplicitUserAgent = false;
-
-                        foreach (var h in headers)
-                        {
-                            if (string.Equals(h.Key, "Content-Type", StringComparison.OrdinalIgnoreCase))
-                            {
-                                requestedContentType = h.Value;
-                                continue;
-                            }
-                            // Never leak raw Cookie or Authorization headers across origins on 302 redirects
-                            if (isCrossOrigin &&
-                                (string.Equals(h.Key, "Cookie", StringComparison.OrdinalIgnoreCase) ||
-                                 string.Equals(h.Key, "Authorization", StringComparison.OrdinalIgnoreCase)))
-                            {
-                                continue;
-                            }
-                            if (string.Equals(h.Key, "Cookie", StringComparison.OrdinalIgnoreCase))
-                            {
-                                hasExplicitCookie = true;
-                            }
-                            if (string.Equals(h.Key, "User-Agent", StringComparison.OrdinalIgnoreCase))
-                            {
-                                hasExplicitUserAgent = true;
-                            }
-                            request.Headers.TryAddWithoutValidation(h.Key, h.Value);
-                        }
-
-                        // Inject host-scoped Cloudflare cookies per hop (prevents cross-origin cookie leaks on 302)
-                        if (Yomic.Core.Services.CloudflareBypassService.IsInstanceCreated)
-                        {
-                            var cfBypass = Yomic.Core.Services.CloudflareBypassService.Instance;
-                            var savedCookies = cfBypass.SavedCookies;
-                            bool matchedHostCookies = false;
-                            if (savedCookies.Count > 0 && !hasExplicitCookie)
-                            {
-                                var matchingCookies = savedCookies
-                                    .Where(c => Yomic.Core.Helpers.UrlSecurityHelper.CookieMatchesRequest(hopUri, c.Domain, c.Secure ?? false))
-                                    .Select(c => $"{c.Name}={c.Value}")
-                                    .ToList();
-                                if (matchingCookies.Count > 0)
-                                {
-                                    request.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", matchingCookies));
-                                    matchedHostCookies = true;
-                                }
-                            }
-                            // Only override User-Agent with CF bypass UA when this hop actually uses CF cookies (never clobber MangaDex custom UA)
-                            if (matchedHostCookies && !string.IsNullOrEmpty(cfBypass.BypassUserAgent) && !hasExplicitUserAgent)
-                            {
-                                request.Headers.TryAddWithoutValidation("User-Agent", cfBypass.BypassUserAgent);
-                            }
-                        }
-
-                        if (postBody != null && hopMethod != HttpMethod.Get && hopMethod != HttpMethod.Head)
-                        {
-                            string mediaTypeOnly = "application/json";
-                            if (!string.IsNullOrWhiteSpace(requestedContentType))
-                            {
-                                mediaTypeOnly = requestedContentType.Split(';')[0].Trim();
-                            }
-                            request.Content = new StringContent(postBody, System.Text.Encoding.UTF8, mediaTypeOnly);
-                            if (!string.IsNullOrWhiteSpace(requestedContentType) && requestedContentType.Contains(';'))
-                            {
-                                // Remove default Content-Type before re-adding full parameterized header to prevent duplicates
-                                request.Content.Headers.Remove("Content-Type");
-                                request.Content.Headers.TryAddWithoutValidation("Content-Type", requestedContentType);
-                            }
-                        }
-
-                        return request;
-                    },
+                    BuildRequest,
                     reqCts.Token).GetAwaiter().GetResult();
 
-                if (response.StatusCode == System.Net.HttpStatusCode.NotModified)
+                // Honor HTTP 429 Retry-After with one bounded retry backoff
+                HttpResponseMessage activeResponse = response;
+                HttpResponseMessage? retryResponse = null;
+                try
                 {
-                    if (cacheCtx != null) cacheCtx.Was304 = true;
-                    return new JsResponse { body = "", status = 304 };
+                    if (activeResponse.StatusCode == (System.Net.HttpStatusCode)429)
+                    {
+                        int backoffMs = 1500;
+                        if (activeResponse.Headers.RetryAfter?.Delta is TimeSpan delta)
+                        {
+                            backoffMs = (int)Math.Clamp(delta.TotalMilliseconds, 500, 6000);
+                        }
+                        _hostNextAllowedTick[validatedUri.Host] = Environment.TickCount64 + backoffMs;
+                        Thread.Sleep(backoffMs);
+                        retryResponse = SendWithSafeRedirectsAsync(validatedUri, method, BuildRequest, reqCts.Token).GetAwaiter().GetResult();
+                        activeResponse = retryResponse;
+                    }
+
+                    if (activeResponse.StatusCode == System.Net.HttpStatusCode.NotModified)
+                    {
+                        if (cacheCtx != null) cacheCtx.Was304 = true;
+                        return new JsResponse { body = "", status = 304 };
+                    }
+
+                    if (activeResponse.StatusCode == System.Net.HttpStatusCode.OK && cacheCtx != null)
+                    {
+                        if (activeResponse.Headers.ETag != null) cacheCtx.ExtractedETag = activeResponse.Headers.ETag.Tag;
+                        if (activeResponse.Content.Headers.LastModified != null) cacheCtx.ExtractedLastModified = activeResponse.Content.Headers.LastModified.Value.ToString("r");
+                    }
+
+                    var responseBytes = Yomic.Core.Helpers.UrlSecurityHelper.ReadContentBoundedAsync(
+                        activeResponse.Content, MaxJsFetchBytes, reqCts.Token).GetAwaiter().GetResult();
+                    var mediaType = activeResponse.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+                    string bodyText;
+                    if (mediaType.Contains("protobuf") || mediaType.Contains("octet-stream") || Array.IndexOf(responseBytes, (byte)0) >= 0)
+                    {
+                        bodyText = System.Text.Encoding.Latin1.GetString(responseBytes);
+                    }
+                    else
+                    {
+                        bodyText = System.Text.Encoding.UTF8.GetString(responseBytes);
+                    }
+                    if (!SilenceLogs) Yomic.Core.Services.LogService.Debug("JsMangaSource", $"{method} {url} -> {(int)activeResponse.StatusCode} ({responseBytes.Length} B)");
+                    return new JsResponse { body = bodyText, status = (int)activeResponse.StatusCode };
+                }
+                finally
+                {
+                    retryResponse?.Dispose();
                 }
 
-                if (response.StatusCode == System.Net.HttpStatusCode.OK && cacheCtx != null)
+                HttpRequestMessage BuildRequest(Uri hopUri, HttpMethod hopMethod, bool isCrossOrigin)
                 {
-                    if (response.Headers.ETag != null) cacheCtx.ExtractedETag = response.Headers.ETag.Tag;
-                    if (response.Content.Headers.LastModified != null) cacheCtx.ExtractedLastModified = response.Content.Headers.LastModified.Value.ToString("r");
-                }
+                    var request = new HttpRequestMessage(hopMethod, hopUri)
+                    {
+                        Version = System.Net.HttpVersion.Version20,
+                        VersionPolicy = System.Net.Http.HttpVersionPolicy.RequestVersionOrLower
+                    };
 
-                var responseBytes = Yomic.Core.Helpers.UrlSecurityHelper.ReadContentBoundedAsync(
-                    response.Content, MaxJsFetchBytes, reqCts.Token).GetAwaiter().GetResult();
-                var mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
-                string bodyText;
-                if (mediaType.Contains("protobuf") || mediaType.Contains("octet-stream") || Array.IndexOf(responseBytes, (byte)0) >= 0)
-                {
-                    bodyText = System.Text.Encoding.Latin1.GetString(responseBytes);
+                    string? requestedContentType = null;
+                    bool hasExplicitCookie = false;
+                    bool hasExplicitUserAgent = false;
+
+                    foreach (var h in headers)
+                    {
+                        if (string.Equals(h.Key, "Content-Type", StringComparison.OrdinalIgnoreCase))
+                        {
+                            requestedContentType = h.Value;
+                            continue;
+                        }
+                        if (isCrossOrigin &&
+                            (string.Equals(h.Key, "Cookie", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(h.Key, "Authorization", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            continue;
+                        }
+                        if (string.Equals(h.Key, "Cookie", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasExplicitCookie = true;
+                        }
+                        if (string.Equals(h.Key, "User-Agent", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasExplicitUserAgent = true;
+                        }
+                        request.Headers.TryAddWithoutValidation(h.Key, h.Value);
+                    }
+
+                    if (Yomic.Core.Services.CloudflareBypassService.IsInstanceCreated)
+                    {
+                        var cfBypass = Yomic.Core.Services.CloudflareBypassService.Instance;
+                        var savedCookies = cfBypass.SavedCookies;
+                        bool matchedHostCookies = false;
+                        if (savedCookies.Count > 0 && !hasExplicitCookie)
+                        {
+                            var matchingCookies = savedCookies
+                                .Where(c => Yomic.Core.Helpers.UrlSecurityHelper.CookieMatchesRequest(hopUri, c.Domain, c.Secure ?? false))
+                                .Select(c => $"{c.Name}={c.Value}")
+                                .ToList();
+                            if (matchingCookies.Count > 0)
+                            {
+                                request.Headers.TryAddWithoutValidation("Cookie", string.Join("; ", matchingCookies));
+                                matchedHostCookies = true;
+                            }
+                        }
+                        if (matchedHostCookies && !string.IsNullOrEmpty(cfBypass.BypassUserAgent) && !hasExplicitUserAgent)
+                        {
+                            request.Headers.TryAddWithoutValidation("User-Agent", cfBypass.BypassUserAgent);
+                        }
+                    }
+
+                    if (postBody != null && hopMethod != HttpMethod.Get && hopMethod != HttpMethod.Head)
+                    {
+                        string mediaTypeOnly = "application/json";
+                        if (!string.IsNullOrWhiteSpace(requestedContentType))
+                        {
+                            mediaTypeOnly = requestedContentType.Split(';')[0].Trim();
+                        }
+                        request.Content = new StringContent(postBody, System.Text.Encoding.UTF8, mediaTypeOnly);
+                        if (!string.IsNullOrWhiteSpace(requestedContentType) && requestedContentType.Contains(';'))
+                        {
+                            request.Content.Headers.Remove("Content-Type");
+                            request.Content.Headers.TryAddWithoutValidation("Content-Type", requestedContentType);
+                        }
+                    }
+
+                    return request;
                 }
-                else
-                {
-                    bodyText = System.Text.Encoding.UTF8.GetString(responseBytes);
-                }
-                if (!SilenceLogs) Console.WriteLine($"[JsMangaSource.FetchUrl] {method} {url} -> Status {(int)response.StatusCode}, Bytes {responseBytes.Length}");
-                return new JsResponse { body = bodyText, status = (int)response.StatusCode };
             }
             catch (Exception ex)
             {
-                if (!SilenceLogs) Console.WriteLine($"[JsMangaSource] Fetch failed for {url}. Error: {ex}");
+                if (!SilenceLogs) Yomic.Core.Services.LogService.Warning("JsMangaSource", $"Fetch failed for {url}: {ex.Message}");
                 return new JsResponse { body = ex.Message, status = 500 };
+            }
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _hostNextAllowedTick =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        private void ApplyPerHostRateLimit(Uri targetUri)
+        {
+            int delayMs = Math.Clamp(RateLimitDelayMs > 0 ? Math.Min(RateLimitDelayMs, 250) : 120, 40, 1000);
+            string host = targetUri.Host;
+            long nowTicks = Environment.TickCount64;
+            long waitMs = 0;
+
+            _hostNextAllowedTick.AddOrUpdate(
+                host,
+                _ => nowTicks + delayMs,
+                (_, prevAllowed) =>
+                {
+                    if (prevAllowed > nowTicks)
+                    {
+                        waitMs = Math.Min(prevAllowed - nowTicks, 1500);
+                        return prevAllowed + delayMs;
+                    }
+                    return nowTicks + delayMs;
+                });
+
+            if (waitMs > 0)
+            {
+                Thread.Sleep((int)waitMs);
             }
         }
         

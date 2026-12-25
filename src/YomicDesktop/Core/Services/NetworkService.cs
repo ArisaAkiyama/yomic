@@ -45,6 +45,7 @@ namespace Yomic.Core.Services
         public NetworkService(SettingsService settingsService)
         {
             _settingsService = settingsService;
+            _isOnline = !_settingsService.IsOfflineMode && NetworkInterface.GetIsNetworkAvailable();
             
             _connectivityClient = new System.Net.Http.HttpClient 
             { 
@@ -192,14 +193,30 @@ namespace Yomic.Core.Services
 
         private int _isCheckingConnectivity = 0;
 
-        public async Task<bool> CheckConnectivityAsync()
+        public Task<bool> CheckConnectivityAsync() => CheckConnectivityAsync(forceProbe: false);
+
+        public async Task<bool> CheckConnectivityAsync(bool forceProbe)
         {
             if (_isDisposed) return false;
             // Prevent concurrent NetworkAddressChanged bursts from racing on _consecutiveFailures
             if (Interlocked.CompareExchange(ref _isCheckingConnectivity, 1, 0) != 0)
             {
+                if (!forceProbe)
+                {
+                    return IsOnline;
+                }
+                // Wait briefly for an in-flight probe to finish so manual refresh returns a fresh result
+                for (int i = 0; i < 15 && !_isDisposed; i++)
+                {
+                    await Task.Delay(100);
+                    if (Interlocked.CompareExchange(ref _isCheckingConnectivity, 1, 0) == 0)
+                    {
+                        goto Acquired;
+                    }
+                }
                 return IsOnline;
             }
+        Acquired:
             try
             {
                 return await CheckConnectivityCoreAsync();

@@ -31,6 +31,10 @@ import {
 
 function formatDownloadProgressLabel(dl: DownloadQueueItem, isEn: boolean): string {
   const pct = Math.max(0, Math.min(100, Math.round(Number(dl.progressPercent) || 0)));
+  if (dl.status === 'error' || dl.status === 'failed') {
+    const detail = dl.sizeText && !dl.sizeText.endsWith('%') ? ` · ${dl.sizeText}` : '';
+    return (isEn ? 'Failed' : 'Gagal') + detail;
+  }
   if (dl.status === 'paused') {
     return isEn ? `Paused · ${pct}%` : `Dijeda · ${pct}%`;
   }
@@ -60,13 +64,15 @@ export function updateDownloadsProgressInPlace(container: HTMLElement, downloads
     const cancelBtn = row.querySelector<HTMLButtonElement>('[data-cancel-dl]');
     if (!cancelBtn || cancelBtn.dataset.cancelDl !== dl.id) return false;
 
-    // Check if completion status flipped
+    // Check if completion or error status flipped
     const isDone = dl.status === 'completed';
+    const isError = dl.status === 'error' || dl.status === 'failed';
     const wasDone = cancelBtn.dataset.isDone === '1';
-    if (isDone !== wasDone) return false;
+    const wasError = cancelBtn.dataset.isError === '1';
+    if (isDone !== wasDone || isError !== wasError) return false;
 
     // If active / paused, update progress bar & status text without touching DOM nodes
-    if (!isDone) {
+    if (!isDone && !isError) {
       const isPaused = dl.status === 'paused';
       const fill = row.querySelector<HTMLElement>('.v1-dl-bar-fill');
       if (fill) {
@@ -103,6 +109,7 @@ export function renderDownloadsView(this: YomicApp, container: HTMLElement): voi
   const hasPaused = this.downloads.some((d) => d.status === 'paused');
   const hasActive = this.downloads.some((d) => d.status === 'downloading' || d.status === 'queued');
   const hasCompleted = this.downloads.some((d) => d.status === 'completed');
+  const hasFailed = this.downloads.some((d) => d.status === 'error' || d.status === 'failed');
 
   const queueHtml =
     this.downloads.length === 0
@@ -131,7 +138,8 @@ export function renderDownloadsView(this: YomicApp, container: HTMLElement): voi
             const thumb = dl.coverUrl || (manga ? this.getMangaCoverHtmlSrc(manga) : fallbackSvg);
             const isDone = dl.status === 'completed';
             const isPaused = dl.status === 'paused';
-            const stateClass = isDone ? 'completed' : isPaused ? 'paused' : '';
+            const isError = dl.status === 'error' || dl.status === 'failed';
+            const stateClass = isDone ? 'completed' : isError ? 'error' : isPaused ? 'paused' : '';
 
             // Accurate chapter number calculation (preserves Chapter 0 and decimals like 137.5)
             const chapterNum =
@@ -170,6 +178,12 @@ export function renderDownloadsView(this: YomicApp, container: HTMLElement): voi
                            ${getIconSvg('play-linear', { size: 13 })}
                            <span>${this.t('common.read')}</span>
                          </button>`
+                      : isError
+                      ? `<span class="v1-update-time v1-dl-error-text" title="${escapeXml(formatDownloadProgressLabel(dl, document.documentElement.lang === 'en'))}">${escapeXml(formatDownloadProgressLabel(dl, document.documentElement.lang === 'en'))}</span>
+                         <button class="v1-update-action-btn" data-retry-dl="${escapeXml(dl.id)}" title="${escapeXml(this.l('Coba Unduh Lagi', 'Retry Download'))}">
+                           ${getIconSvg('refresh-line', { size: 13 })}
+                           <span>${this.l('Coba Lagi', 'Retry')}</span>
+                         </button>`
                       : `<div class="v1-dl-progress-box">
                            <div class="v1-dl-bar-track">
                              <div class="v1-dl-bar-fill ${stateClass}" style="width:${Math.max(0, Math.min(100, Number(dl.progressPercent) || 0))}%;"></div>
@@ -180,7 +194,7 @@ export function renderDownloadsView(this: YomicApp, container: HTMLElement): voi
                            ${getIconSvg(isPaused ? 'play-linear' : 'pause-linear', { size: 15 })}
                          </button>`
                   }
-                  <button class="v1-history-del-btn" data-cancel-dl="${escapeXml(dl.id)}" data-manga-id="${escapeXml(dl.mangaId || '')}" data-ch-num="${chapterNum}" data-url="${escapeXml(dl.chapterUrl || '')}" data-is-done="${isDone ? '1' : '0'}" data-title="${escapedMangaTitle}" data-chapter="${escapedChLabel}" title="${escapeXml(isDone ? this.l('Hapus File Unduhan', 'Delete Downloaded File') : this.l('Batalkan Unduhan', 'Cancel Download'))}" aria-label="${escapeXml(isDone ? this.l('Hapus File Unduhan', 'Delete Downloaded File') : this.l('Batalkan Unduhan', 'Cancel Download'))}">
+                  <button class="v1-history-del-btn" data-cancel-dl="${escapeXml(dl.id)}" data-manga-id="${escapeXml(dl.mangaId || '')}" data-ch-num="${chapterNum}" data-url="${escapeXml(dl.chapterUrl || '')}" data-is-done="${isDone ? '1' : '0'}" data-is-error="${isError ? '1' : '0'}" data-title="${escapedMangaTitle}" data-chapter="${escapedChLabel}" title="${escapeXml(isDone ? this.l('Hapus File Unduhan', 'Delete Downloaded File') : this.l('Batalkan Unduhan', 'Cancel Download'))}" aria-label="${escapeXml(isDone ? this.l('Hapus File Unduhan', 'Delete Downloaded File') : this.l('Batalkan Unduhan', 'Cancel Download'))}">
                     ${getIconSvg('delete-bin-line', { size: 16 })}
                   </button>
                 </div>
@@ -198,6 +212,13 @@ export function renderDownloadsView(this: YomicApp, container: HTMLElement): voi
           <span class="v1-lib-count-inline tabular-nums">(${this.downloads.length})</span>
         </div>
         <div class="v1-lib-actions">
+          ${
+            hasFailed
+              ? `<button id="btnRetryAllDl" class="v1-lib-action-btn" title="${this.l('Coba Lagi Semua Unduhan yang Gagal', 'Retry All Failed Downloads')}" aria-label="${this.l('Coba Lagi Semua', 'Retry All')}">
+                   ${getIconSvg('refresh-line', { size: 18 })}
+                 </button>`
+              : ''
+          }
           ${
             hasPaused
               ? `<button id="btnResumeAllDl" class="v1-lib-action-btn success" title="${this.l('Lanjutkan Semua Unduhan yang Dijeda', 'Resume All Paused Downloads')}" aria-label="${this.l('Lanjutkan Semua', 'Resume All')}">
@@ -227,6 +248,66 @@ export function renderDownloadsView(this: YomicApp, container: HTMLElement): voi
 
   document.getElementById('btnGoToLibraryFromDl')?.addEventListener('click', () => {
     this.navigateToTab('library');
+  });
+
+  document.getElementById('btnRetryAllDl')?.addEventListener('click', () => {
+    if (this.bridge.isWebViewHost) {
+      void this.bridge
+        .invoke<DownloadQueueItem[]>('downloads:retry-all')
+        .then((queue) => {
+          if (Array.isArray(queue)) {
+            this.downloads.length = 0;
+            this.downloads.push(...queue);
+            if (this.currentTab === 'downloads' && !this.activeDetailMangaId) {
+              this.renderDownloadsView(container);
+            }
+          }
+          this.showToast(this.l('Mencoba ulang semua unduhan yang gagal.', 'Retrying all failed downloads.'));
+        })
+        .catch(() => {
+          this.showToast(this.l('Gagal mencoba ulang unduhan.', 'Failed to retry downloads.'), 'warning');
+        });
+      return;
+    }
+    this.downloads.forEach((d) => {
+      if (d.status === 'error' || d.status === 'failed') {
+        d.status = 'queued';
+        d.progressPercent = 0;
+      }
+    });
+    this.renderDownloadsView(container);
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-retry-dl]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.retryDl;
+      if (!id) return;
+      if (this.bridge.isWebViewHost) {
+        void this.bridge
+          .invoke<DownloadQueueItem[]>('downloads:retry', { id })
+          .then((queue) => {
+            if (Array.isArray(queue)) {
+              this.downloads.length = 0;
+              this.downloads.push(...queue);
+              if (this.currentTab === 'downloads' && !this.activeDetailMangaId) {
+                this.renderDownloadsView(container);
+              }
+            }
+            this.showToast(this.l('Mencoba ulang unduhan...', 'Retrying download...'));
+          })
+          .catch(() => {
+            this.showToast(this.l('Gagal mencoba ulang unduhan.', 'Failed to retry download.'), 'warning');
+          });
+        return;
+      }
+      const item = this.downloads.find((d) => d.id === id);
+      if (item) {
+        item.status = 'queued';
+        item.progressPercent = 0;
+        this.renderDownloadsView(container);
+      }
+    });
   });
 
   document.getElementById('btnResumeAllDl')?.addEventListener('click', () => {

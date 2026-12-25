@@ -1167,8 +1167,107 @@ body.dark-mode .v1-filter-modal-dialog .v1-flyout-genre-chip.active {
   color: var(--reader-ink) !important;
 }
 
+.reader-overlay .v1-reader-nav-btn.active {
+  background: var(--reader-hud-active) !important;
+  color: var(--reader-ink) !important;
+}
+
 .reader-overlay .v1-reader-nav-btn.is-bookmarked {
   color: var(--reader-accent) !important;
+}
+
+.reader-overlay .reader-header-more-menu {
+  position: absolute !important;
+  top: calc(100% + 8px) !important;
+  right: 0 !important;
+  left: auto !important;
+  bottom: auto !important;
+  transform: none !important;
+  min-width: 248px !important;
+  border-radius: 14px !important;
+  background: var(--reader-surface) !important;
+  border: 1px solid var(--reader-border) !important;
+  box-shadow: var(--reader-shadow-lg) !important;
+  padding: 6px !important;
+  z-index: 120;
+}
+
+.reader-overlay .reader-header-more-menu .v1-reader-mode-item {
+  height: 40px;
+  border-radius: 10px;
+  padding: 0 12px;
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--reader-ink-secondary);
+}
+
+.reader-overlay .reader-header-more-menu .v1-reader-mode-item:hover {
+  background: var(--reader-surface-hover) !important;
+  color: var(--reader-ink) !important;
+}
+
+.reader-overlay .reader-more-item-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.reader-overlay .reader-more-item-meta {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--reader-ink-muted);
+}
+
+.reader-overlay .reader-more-chevron {
+  color: var(--reader-ink-muted);
+  flex-shrink: 0;
+}
+
+.reader-overlay .reader-more-divider {
+  margin: 5px 6px !important;
+}
+
+.reader-overlay .v1-reader-dock-sheet.reader-header-subsheet {
+  top: calc(100% + 8px) !important;
+  bottom: auto !important;
+  right: 0 !important;
+  left: auto !important;
+  transform: none !important;
+  max-height: calc(100vh - 86px);
+  overflow-y: auto;
+}
+
+.v1-reader-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 10px 2px;
+}
+
+.v1-reader-sheet-head .v1-reader-sheet-title {
+  padding: 0;
+}
+
+.v1-reader-sheet-back-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--reader-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.v1-reader-sheet-back-btn:hover {
+  background: var(--reader-hud-hover);
+  color: var(--reader-ink);
 }
 
 /* Floating Bottom HUD (No full-width bar background) */
@@ -1190,6 +1289,10 @@ body.dark-mode .v1-filter-modal-dialog .v1-flyout-genre-chip.active {
   flex-direction: column;
   gap: 10px;
   position: relative;
+  pointer-events: none;
+}
+
+.reader-overlay.open:not(.hud-hidden) .v1-reader-bottom-bar.is-mobile-hud .v1-reader-bottom-inner {
   pointer-events: auto;
 }
 
@@ -1318,7 +1421,7 @@ body.dark-mode .v1-filter-modal-dialog .v1-flyout-genre-chip.active {
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--reader-shadow);
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
 }
 
@@ -2939,6 +3042,217 @@ body.dark-mode .v1-filter-modal-check::after {
 
 .app-update-primary-btn:hover {
   opacity: 0.9;
+}
+
+
+/* =========================================================================
+ * FULL-SCREEN MINIMALIST NO-NETWORK / OFFLINE OVERLAY (EDITORIAL MONOCHROME)
+ * ========================================================================= */
+.network-offline-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.18s ease-out, visibility 0.18s ease-out;
+}
+
+.network-offline-overlay.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.network-offline-content {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.network-offline-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+  color: var(--ink-primary);
+}
+
+.network-offline-desc {
+  margin: 8px 0 22px 0;
+  max-width: 320px;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+
+.network-offline-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.network-offline-primary-btn {
+  min-width: 118px;
+  height: 40px;
+  padding: 0 26px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--ocean-primary);
+  color: var(--ink-on-ocean);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.1s ease, background-color 0.14s ease;
+}
+
+.network-offline-primary-btn:hover:not(:disabled) {
+  background: var(--ocean-primary-hover);
+}
+
+.network-offline-primary-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.network-offline-primary-btn:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.network-offline-spinner {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.network-offline-primary-btn.is-checking .network-offline-spinner {
+  display: inline-block;
+}
+
+.network-offline-secondary-btn {
+  margin-top: 2px;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.network-offline-secondary-btn:hover {
+  opacity: 0.72;
+}
+
+.network-offline-secondary-btn:active {
+  opacity: 0.55;
+}
+
+/* Reader Webtoon End-of-Chapter Transition Card */
+.reader-end-chapter-card {
+  max-width: 520px;
+  margin: 36px auto 110px;
+  padding: 24px 20px;
+  border-radius: 16px;
+  background: var(--reader-surface);
+  border: 1px solid var(--reader-border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.reader-end-chapter-meta {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--reader-ink-muted);
+}
+
+.reader-end-chapter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 22px;
+  border-radius: 9999px;
+  background: var(--reader-accent);
+  color: var(--reader-accent-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.reader-end-chapter-btn:hover {
+  opacity: 0.88;
+}
+
+.reader-end-chapter-btn:active {
+  transform: scale(0.97);
+}
+
+.reader-end-chapter-done {
+  font-size: 13px;
+  color: var(--reader-ink-secondary);
+}
+
+/* Downloads Failed/Error Row Styling */
+.v1-dl-error-text {
+  color: var(--status-rose) !important;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.v1-dl-bar-fill.error {
+  background: var(--status-rose);
+}
+
+/* Manga Detail Chapter Search Input */
+.v1-chapter-search-input {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  width: 170px;
+  transition: border-color 0.14s ease, width 0.16s ease;
+}
+
+.v1-chapter-search-input:focus {
+  border-color: var(--border-focus);
+  width: 210px;
 }
 
 

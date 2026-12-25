@@ -695,19 +695,101 @@ describe('i18n & Static WebUI Integrity', () => {
     assert.ok(libraryTs.includes('yomic_ch_pos_${targetManga.id}_'), 'library.ts ctxMarkUnread must clear yomic_ch_pos_ localStorage entries');
   });
 
-  it('Reader Bottom Dock includes 4th Lain-lain/More button hosting Bookmark, Reload, and Fullscreen actions', () => {
+  it('Reader header hosts Bookmark, Fullscreen, and Lain-lain dropdown (Mode, Display, Chapter List, Reload) while Bottom HUD keeps only scrubber pill', () => {
     const html = fs.readFileSync(path.join(webUiRoot, 'index.html'), 'utf8');
-    const refineCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'modules', '07-refinements-updater.css'), 'utf8');
     const readerTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'views', 'reader.ts'), 'utf8');
 
-    assert.ok(!html.includes('class="reader-top-right"'), 'Reader top-right bar must not retain moved icon cluster');
-    assert.ok(html.includes('id="btnReaderMoreFlyout"'), 'Reader bottom dock must render Lain-lain/More button');
-    assert.ok(html.includes('id="readerMoreFlyoutMenu"'), 'Reader bottom dock must render readerMoreFlyoutMenu sheet');
-    const moreSheet = html.split('id="readerMoreFlyoutMenu"')[1]?.split('<!-- Row 1:')[0] || '';
-    assert.ok(moreSheet.includes('id="btnReaderBookmarkChapter"'), 'More sheet must contain Bookmark Chapter button');
-    assert.ok(moreSheet.includes('id="btnReaderRefresh"'), 'More sheet must contain Reload Pages button');
-    assert.ok(moreSheet.includes('id="btnReaderFullscreen"'), 'More sheet must contain Fullscreen button');
-    assert.ok(refineCss.includes('grid-template-columns: repeat(4, 1fr);'), 'Reader bottom dock grid must have 4 columns');
+    const topRight = html.split('class="reader-top-right"')[1]?.split('</header>')[0] || '';
+    assert.ok(topRight.includes('id="btnReaderBookmarkChapter"'), 'Reader top-right header must host Bookmark Chapter button');
+    assert.ok(topRight.includes('id="btnReaderFullscreen"'), 'Reader top-right header must host Fullscreen button');
+    assert.ok(topRight.includes('id="btnReaderMoreFlyout"'), 'Reader top-right header must host Lain-lain/More button');
+    assert.ok(topRight.includes('id="readerMoreFlyoutMenu"'), 'Reader top-right header must host readerMoreFlyoutMenu dropdown');
+    assert.ok(topRight.includes('id="btnReaderModeFlyout"'), 'Header More dropdown must host Mode Baca trigger');
+    assert.ok(topRight.includes('id="btnReaderImageFlyout"'), 'Header More dropdown must host Tampilan trigger');
+    assert.ok(topRight.includes('id="btnReaderChapterListDock"'), 'Header More dropdown must host Daftar Chapter trigger');
+    assert.ok(topRight.includes('id="btnReaderRefresh"'), 'Header More dropdown must contain Reload Pages button');
+    const bottomHud = html.split('class="v1-reader-bottom-bar is-mobile-hud"')[1]?.split('</footer>')[0] || '';
+    assert.ok(!bottomHud.includes('v1-reader-dock-card'), 'Reader bottom HUD must not render bottom 3-button dock card');
+    assert.ok(bottomHud.includes('v1-reader-scrubber-pill'), 'Reader bottom HUD must retain page scrubber pill');
     assert.ok(readerTs.includes("document.getElementById('readerMoreFlyoutMenu')"), 'reader.ts must wire readerMoreFlyoutMenu lifecycle');
+    assert.ok(readerTs.includes('[data-reader-sheet-back]'), 'reader.ts must wire sub-sheet back button back to Lain-lain menu');
+  });
+
+  it('Closed or hud-hidden Reader overlay never leaves an invisible pointer-events:auto dead zone over workspace views', () => {
+    const readerCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'modules', '05-reader.css'), 'utf8');
+    const refineCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'modules', '07-refinements-updater.css'), 'utf8');
+
+    assert.ok(readerCss.includes('visibility: hidden;'), '.reader-overlay must set visibility: hidden when closed');
+    assert.ok(readerCss.includes('visibility: visible;'), '.reader-overlay.open must restore visibility: visible');
+    assert.ok(
+      refineCss.includes('.reader-overlay.open:not(.hud-hidden) .v1-reader-bottom-bar.is-mobile-hud .v1-reader-bottom-inner'),
+      '.v1-reader-bottom-inner must only enable pointer-events: auto when reader is open and HUD is visible'
+    );
+  });
+
+  it('Minimalist full-screen No-Network overlay is wired to event:network-status, network:check, and visibility:hidden when closed', () => {
+    const html = fs.readFileSync(path.join(webUiRoot, 'index.html'), 'utf8');
+    const refineCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'modules', '07-refinements-updater.css'), 'utf8');
+    const appTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'app.ts'), 'utf8');
+    const syncTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'services', 'backend-sync.ts'), 'utf8');
+
+    assert.ok(html.includes('id="networkOfflineOverlay"'), 'index.html must include #networkOfflineOverlay');
+    assert.ok(html.includes('id="btnNetworkOfflineRefresh"'), 'index.html must include primary Segarkan pill button');
+    assert.ok(html.includes('id="btnNetworkOfflineSecondary"'), 'index.html must include secondary Baca Offline button');
+    assert.ok(refineCss.includes('.network-offline-overlay {') && refineCss.includes('visibility: hidden;'), 'Offline overlay must hide via visibility: hidden when closed');
+    assert.ok(refineCss.includes('.network-offline-primary-btn {') && refineCss.includes('border-radius: 9999px;'), 'Primary Segarkan button must use full pill radius');
+    assert.ok(syncTs.includes("'event:network-status'"), 'backend-sync.ts must subscribe to event:network-status');
+    assert.ok(appTs.includes("invoke<NetworkStatusPayload>('network:check'"), 'app.ts must invoke network:check on manual refresh');
+  });
+
+  it('Google Sans is bundled offline as local WOFF2 assets and wired to all typography tokens', () => {
+    const tokensCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'tokens.css'), 'utf8');
+    const fontFiles = [
+      'google-sans-latin.woff2',
+      'google-sans-latin-ext.woff2',
+      'google-sans-italic-latin.woff2',
+      'google-sans-italic-latin-ext.woff2'
+    ];
+    for (const file of fontFiles) {
+      const fullPath = path.join(webUiRoot, 'assets', 'fonts', file);
+      assert.ok(fs.existsSync(fullPath), `Bundled font file must exist: ${file}`);
+      assert.ok(fs.statSync(fullPath).size > 1024, `Bundled font file must be non-empty: ${file}`);
+      assert.ok(tokensCss.includes(`../assets/fonts/${file}`), `tokens.css must reference ${file} in @font-face`);
+    }
+    assert.ok(tokensCss.includes("font-family: 'Google Sans';"), 'tokens.css must declare @font-face for Google Sans');
+    assert.ok(tokensCss.includes("--font-display: 'Google Sans'"), '--font-display must use Google Sans');
+    assert.ok(tokensCss.includes("--font-sans: 'Google Sans'"), '--font-sans must use Google Sans');
+    assert.ok(tokensCss.includes("--font-mono: 'Google Sans'"), '--font-mono must use Google Sans');
+  });
+
+  it('v2.7.0 upgrades enforce Light-Mode Reader focus contrast, Escape flyout priority, RTL pill nav, Downloads retry, and exact version parity', () => {
+    const baseCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'modules', '01-base-shell.css'), 'utf8');
+    const html = fs.readFileSync(path.join(webUiRoot, 'index.html'), 'utf8');
+    const mainCss = fs.readFileSync(path.join(webUiRoot, 'styles', 'main.css'), 'utf8');
+    const appTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'app.ts'), 'utf8');
+    const readerTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'views', 'reader.ts'), 'utf8');
+    const downloadsTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'views', 'downloads.ts'), 'utf8');
+    const detailTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'views', 'manga-detail.ts'), 'utf8');
+    const browseTs = fs.readFileSync(path.join(webUiRoot, 'ts', 'views', 'browse.ts'), 'utf8');
+    const csproj = fs.readFileSync(path.join(webUiRoot, '..', 'YomicDesktop.csproj'), 'utf8');
+
+    const verMatch = csproj.match(/<Version>([^<]+)<\/Version>/);
+    assert.ok(verMatch, 'YomicDesktop.csproj must declare <Version>');
+    const ver = verMatch[1].trim();
+    for (const m of html.matchAll(/\?v=([^"'\s)]+)/g)) {
+      assert.equal(m[1], ver, `index.html cache-buster ?v=${m[1]} must match csproj version ${ver}`);
+    }
+    for (const m of mainCss.matchAll(/\?v=([^"'\s)]+)/g)) {
+      assert.equal(m[1], ver, `main.css @import ?v=${m[1]} must match csproj version ${ver}`);
+    }
+
+    assert.ok(baseCss.includes('outline: 2px solid var(--reader-accent);'), 'Reader focus ring must use var(--reader-accent) for Light/Dark contrast');
+    assert.ok(appTs.includes('if (this.isReaderFlyoutOpen())'), 'Escape inside Reader must close open flyouts before closing Reader');
+    assert.ok(appTs.includes("this.currentTab === 'settings' && this.activeSettingsTab !== 'hub'"), 'Escape inside Settings sub-pages must unwind to hub');
+    assert.ok(readerTs.includes('readerEndChapterCard'), 'Webtoon mode must render end-of-chapter transition card');
+    assert.ok(readerTs.includes('window.requestAnimationFrame(tick)'), 'Auto-scroll must use delta-time requestAnimationFrame');
+    assert.ok(downloadsTs.includes("downloads:retry-all") && downloadsTs.includes("data-retry-dl"), 'Downloads view must support failed download Retry and Retry All');
+    assert.ok(detailTs.includes('detailChapterSearchInput') && detailTs.includes('delete-all-downloads'), 'Manga Detail must expose chapter search and Delete All Downloads');
+    assert.ok(!browseTs.includes('FlareSolverr'), 'browse.ts must not display legacy FlareSolverr label');
   });
 });

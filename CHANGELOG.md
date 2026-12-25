@@ -2,6 +2,17 @@
 
 All notable changes to **Yomic** will be documented in this file.
 
+## [2.7.0] - 2026-12-25
+
+Update Details:
+◆ Unified offline-bundled Google Sans typography across the entire WebUI (4 local variable WOFF2 files under strict CSP, preserving native Segoe UI in the Windows title bar).
+◆ New minimalist full-screen No-Network / Offline overlay wired to real-time NetworkService connectivity events with instant Refresh (`network:check`) and Offline Reading auto-filter.
+◆ Consolidated Reader HUD: restored Bookmark & Fullscreen buttons to the top-right header, moved Mode/Display/Chapter List/Auto-Scroll/Reload into header Lain-lain (`⋮`) dropdown, kept only the bottom scrubber pill, and fixed the closed-reader invisible pointer-events dead zone.
+◆ Stability & Performance (Wave 1): added global unhandled exception handlers + WebView2 `ProcessFailed` recovery, eliminated Dark Mode startup white flash, added multi-monitor window bounds & maximized persistence with `WM_GETMINMAXINFO`, overlapped bootstrap with WebView2 init, added `.AsSplitQuery()` + 5 new SQLite indexes + atomic single-transaction Reader progress saves, eliminated bootstrap `IsChapterDownloaded` disk I/O storms & doubled zero-copy image cache writes, added O(1) local chapter position & download lookups in Manga Detail, fixed Light-Mode Reader focus ring contrast, and preserved actual reading time in Statistics.
+◆ UX & Offline Polish (Wave 2): fixed Escape priority in Reader flyouts & Settings sub-pages, fixed RTL bottom pill navigation, upgraded Reader zoom (60%–250% persisted, Ctrl+Wheel, double-click, drag-to-pan), smooth `requestAnimationFrame` Auto-Scroll, and Webtoon end-of-chapter transition card; added Downloads offline auto-pause, NoCompression CBZ packaging, failed download Retry / Retry-All UI, chapter & history search, Delete All Downloads in Detail, confirmation modals for Clear Updates & Download All, same-machine MAL credential preservation on backup restore, persisted Library/History UI preferences, and dynamic app version binding.
+◆ Plugins & Lightweight Packaging (Wave 3): migrated Cloudflare verification from PuppeteerSharp to native Microsoft Edge WebView2 (eliminating ~150 MB hidden Chromium downloads & 3.15 MB DLLs), enforced per-host rate limiting + HTTP 429 Retry-After in `JsMangaSource`, hardened extension SHA-256 verification, trimmed 13 unused satellite locale folders (-15.51 MB / -221 files) and WebView2 XML docs, and hardened Inno Setup upgrade cleanup.
+◆ Architecture & QA (Wave 4): upgraded `LogService` to batched writes with full date timestamps and 3-file rotation, routed `MyAnimeListService` through DoH-capable `NetworkService`, removed forced `GC.Collect()` stalls, added keyboard accessibility + `decoding="async"` on cards/covers + Tutorial arrow navigation, and expanded automated tests to **152 / 152 PASS** (`119` C# xUnit + `33` WebUI).
+
 ## [2.6.3] - 2026-11-28
 
 Update Details：

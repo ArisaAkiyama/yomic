@@ -756,7 +756,7 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
               <div class="v1-setting-title-row">
                 <span class="v1-setting-title">${this.l('Versi', 'Version')}</span>
               </div>
-              <span class="v1-setting-desc">Stable 2.6.3 (Windows Desktop)</span>
+              <span class="v1-setting-desc">Stable ${escapeXml(this.settings.appVersion || '2.7.0')} (Windows Desktop)</span>
             </div>
           </div>
 
@@ -774,21 +774,21 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
               <div class="v1-setting-title-row">
                 <span class="v1-setting-title">${this.l('Catatan rilis', 'Release notes')}</span>
               </div>
-              <span class="v1-setting-desc">v2.6.3</span>
+              <span class="v1-setting-desc">v${escapeXml(this.settings.appVersion || '2.7.0')}</span>
             </div>
             <span id="aboutReleaseNotesChevron" class="v1-about-release-chevron">
               ${getIconSvg('alt-arrow-down-linear', { size: 18 })}
             </span>
           </button>
           <div id="aboutReleaseNotesPanel" class="v1-about-release-notes" style="display:none;">
-            <div class="v1-about-release-head">[2.6.3] - Update</div>
-            <div class="v1-about-release-subhead">Update Details:</div>
+            <div class="v1-about-release-head">Yomic v${escapeXml(this.settings.appVersion || '2.7.0')}</div>
+            <div class="v1-about-release-subhead">${this.l('Sorotan Pembaruan:', 'Highlights:')}</div>
             <ul class="v1-about-release-list">
-              <li>Add a 6th More (Lain-lain) action button (#btnDetailMoreOptions) next to Refresh in the Manga Detail hero action row (manga-detail.ts) opening #detailMoreOptionsMenu for manga-wide chapter actions: Mark All as Read (all-read) and Reset All Progress (Ch. N) (all-unread), complete with optimistic UI updates, localStorage yomic_ch_pos_* cleanup, backend DTO reconciliation via upsertMangaItem, full error rollback, and outside-click/Escape dismissal.</li>
-              <li>Add a 4th More (Lain-lain) button (#btnReaderMoreFlyout) and floating popover sheet (#readerMoreFlyoutMenu) to the Reader Bottom Dock (index.html, 07-refinements-updater.css, reader.ts), upgrading .v1-reader-dock-card to a balanced 4-column grid (Webtoon, Display, Chapter List, More) with full Light Mode and Dark Mode theme-token parity.</li>
-              <li>Add bilingual ID/EN translation keys (reader.moreDockLabel, reader.moreDockTitle, reader.bookmarkChapterLabel) in i18n.ts and expanded WebUI automated regression tests in tests/WebUI.Tests/webui.test.mjs covering Manga Detail More menu actions and the 4-column Reader Bottom Dock sheet.</li>
-              <li>Improve Reader Top HUD Bar cleanliness by relocating the 3 top-right controls (Bookmark Chapter #btnReaderBookmarkChapter, Reload Pages #btnReaderRefresh, and Fullscreen #btnReaderFullscreen) into the new Reader Bottom Dock More sheet (#readerMoreFlyoutMenu), with independent icon/label updates (#readerBookmarkIconSlot &amp; #readerBookmarkLabel), auto-closing on Reload/Fullscreen, and full integration with isReaderFlyoutOpen, hideReaderHud, toggleReaderHud, and canvas click handling.</li>
-              <li>Improve per-chapter Opsi Bab context menu (showChapterMenu in manga-detail.ts) by moving Reset All Progress into the dedicated Manga Detail More menu so per-chapter menus stay focused solely on single-chapter operations (Mark as Read, Mark as Unread / Reset Page Progress, Mark Previous Chapters as Read) with mutual menu dismissal.</li>
+              <li>${this.l('Tipografi aplikasi diperbarui sepenuhnya menggunakan font Google Sans yang dibundel offline.', 'Unified offline-bundled Google Sans typography across the application interface.')}</li>
+              <li>${this.l('Layar tanpa jaringan (No-Network) minimalis baru dengan aksi Segarkan dan Baca Offline otomatis.', 'New minimalist full-screen offline state with instant Refresh and Offline Reading mode.')}</li>
+              <li>${this.l('Peningkatan performa signifikan: startup tanpa flash putih di Mode Gelap, penyimpanan ukuran/posisi jendela, optimasi SQLite, dan render instan untuk manga ratusan chapter.', 'Major performance upgrades: flicker-free Dark Mode startup, persisted window bounds, SQLite query & disk cache optimizations, and instant rendering for large chapter lists.')}</li>
+              <li>${this.l('Polesan Reader: kontrol zoom Ctrl+Scroll & klik ganda, geser kanvas saat zoom, gulir otomatis halus di menu Lain-lain, kartu transisi akhir chapter Webtoon, serta navigasi RTL yang konsisten.', 'Reader polish: Ctrl+Wheel & double-click zoom, drag-to-pan, smooth Auto-Scroll in More menu, Webtoon end-of-chapter card, and consistent RTL controls.')}</li>
+              <li>${this.l('Unduhan lebih tangguh: jeda otomatis saat offline, tombol Coba Lagi untuk unduhan gagal, pencarian chapter & riwayat, serta verifikasi Cloudflare langsung via WebView2 tanpa mengunduh browser tambahan.', 'Resilient downloads: clean offline auto-pause, failed download Retry/Retry-All, chapter & history search, and native WebView2 Cloudflare verification without extra browser downloads.')}</li>
             </ul>
           </div>
         </div>
@@ -957,6 +957,7 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
               : this.l('Pembaruan Cerdas (Smart Update) dinonaktifkan.', 'Smart Update disabled.')
           );
         } else if (key === 'isOfflineMode') {
+          this.syncNetworkOfflineOverlay();
           this.showToast(
             this.settings.isOfflineMode
               ? this.l('Mode Offline aktif (Hanya membaca komik terunduh).', 'Offline Mode active (Downloaded comics only).')
@@ -1565,78 +1566,18 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
     };
 
     if (wasConnected) {
-      const prevMalOverlay = document.getElementById('malDisconnectModalOverlay') as (HTMLElement & { _closeModal?: () => void }) | null;
-      if (prevMalOverlay?._closeModal) {
-        prevMalOverlay._closeModal();
-      } else {
-        prevMalOverlay?.remove();
-      }
-      const overlay = document.createElement('div') as HTMLDivElement & { _closeModal?: () => void };
-      overlay.id = 'malDisconnectModalOverlay';
-      overlay.style.cssText =
-        'position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
-      overlay.innerHTML = `
-        <div role="dialog" aria-modal="true" style="width:360px;max-width:92vw;background:var(--bg-surface,#18181b);border:none;border-radius:20px;padding:24px 24px 20px;box-shadow:0 24px 48px rgba(0,0,0,0.45);color:var(--ink-primary,#f4f4f5);font-family:inherit;">
-          <h3 style="margin:0 0 10px 0;font-size:19px;font-weight:700;color:var(--ink-primary,#f4f4f5);letter-spacing:-0.01em;">
-            ${this.l('Putuskan MyAnimeList', 'Disconnect MyAnimeList')}
-          </h3>
-          <p style="margin:0 0 22px 0;font-size:13.5px;line-height:1.5;color:var(--ink-secondary,#a1a1aa);">
-            ${this.l(
-              `Putuskan koneksi akun MyAnimeList (${escapeXml(this.settings.malConnectedUser)}) dari Yomic?`,
-              `Disconnect MyAnimeList account (${escapeXml(this.settings.malConnectedUser)}) from Yomic?`
-            )}
-          </p>
-          <div style="display:flex;justify-content:flex-end;align-items:center;gap:12px;">
-            <button id="btnCancelMalDisconnect" type="button" style="height:38px;padding:0 14px;border-radius:10px;border:none;background:transparent;color:var(--ink-secondary,#a1a1aa);font-size:13.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">
-              ${this.t('modal.cancel')}
-            </button>
-            <button id="btnConfirmMalDisconnect" type="button" style="height:38px;padding:0 20px;border-radius:10px;border:none;background:#e11d48;color:#ffffff;font-size:13.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">
-              <span>${this.l('Putuskan', 'Disconnect')}</span>
-            </button>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(overlay);
-      const previousFocus = document.activeElement as HTMLElement | null;
-      const closeModal = () => {
-        window.removeEventListener('keydown', onKeyDown, true);
-        overlay.remove();
-        if (previousFocus && document.contains(previousFocus)) {
-          previousFocus.focus();
-        }
-      };
-      overlay._closeModal = closeModal;
-      const onKeyDown = (ev: KeyboardEvent) => {
-        if (ev.key === 'Escape') {
-          ev.preventDefault();
-          ev.stopPropagation();
-          closeModal();
-          return;
-        }
-        if (ev.key === 'Tab') {
-          const focusables = Array.from(overlay.querySelectorAll<HTMLElement>('button:not([disabled])'));
-          if (focusables.length > 0) {
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            if (ev.shiftKey && document.activeElement === first) {
-              ev.preventDefault();
-              last.focus();
-            } else if (!ev.shiftKey && document.activeElement === last) {
-              ev.preventDefault();
-              first.focus();
-            }
-          }
-        }
-      };
-      window.addEventListener('keydown', onKeyDown, true);
-      document.getElementById('btnCancelMalDisconnect')?.focus();
-      overlay.addEventListener('click', (ev) => {
-        if (ev.target === overlay) closeModal();
-      });
-      document.getElementById('btnCancelMalDisconnect')?.addEventListener('click', closeModal);
-      document.getElementById('btnConfirmMalDisconnect')?.addEventListener('click', () => {
-        closeModal();
-        executeMalToggle();
+      void this.showConfirmModal({
+        title: this.l('Putuskan MyAnimeList', 'Disconnect MyAnimeList'),
+        message: this.l(
+          `Putuskan koneksi akun MyAnimeList (${this.settings.malConnectedUser}) dari Yomic?`,
+          `Disconnect MyAnimeList account (${this.settings.malConnectedUser}) from Yomic?`
+        ),
+        confirmText: this.l('Putuskan', 'Disconnect'),
+        cancelText: this.t('modal.cancel'),
+        isDanger: true,
+        icon: 'danger-triangle-linear'
+      }).then((confirmed) => {
+        if (confirmed) executeMalToggle();
       });
       return;
     }
@@ -1919,87 +1860,25 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
     });
   });
 
-  // Reset all hotkeys button with confirmation modal
-  document.getElementById('btnResetAllHotkeys')?.addEventListener('click', () => {
+  // Reset all hotkeys button with unified confirmation modal
+  document.getElementById('btnResetAllHotkeys')?.addEventListener('click', async () => {
     cancelRecording();
-    const existingOverlay = document.getElementById('resetHotkeysModalOverlay') as (HTMLElement & { _closeModal?: () => void }) | null;
-    if (existingOverlay?._closeModal) {
-      existingOverlay._closeModal();
-    } else if (existingOverlay) {
-      existingOverlay.remove();
-    }
-
-    const overlay = document.createElement('div') as HTMLDivElement & { _closeModal?: () => void };
-    overlay.id = 'resetHotkeysModalOverlay';
-    overlay.style.cssText =
-      'position:fixed;inset:0;background:rgba(15,23,42,0.55);backdrop-filter:blur(4px);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
-    overlay.innerHTML = `
-      <div role="dialog" aria-modal="true" style="width:420px;max-width:92vw;background:var(--bg-surface,#ffffff);border:1px solid var(--border-subtle);border-radius:16px;padding:24px;box-shadow:0 20px 45px rgba(0,0,0,0.28);color:var(--ink-primary,#0f172a);font-family:inherit;">
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-          <span style="display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;background:var(--ocean-tint);color:var(--ink-primary);flex-shrink:0;">
-            ${getIconSvg('restart-linear', { size: 20 })}
-          </span>
-          <h3 style="margin:0;font-size:18px;font-weight:700;color:var(--ink-primary);">${this.l('Atur Ulang Semua Pintasan?', 'Reset All Shortcuts?')}</h3>
-        </div>
-        <p style="margin:0 0 22px 0;font-size:13.5px;line-height:1.55;color:var(--ink-secondary);">
-          ${this.l('Apakah Anda yakin ingin mengembalikan semua pintasan tombol keyboard ke setelan awal bawaan aplikasi?', 'Are you sure you want to reset all keyboard shortcuts to application defaults?')}
-        </p>
-        <div style="display:flex;justify-content:flex-end;gap:10px;">
-          <button id="btnCancelResetHotkeys" type="button" style="height:36px;padding:0 18px;border-radius:8px;border:1px solid var(--border-subtle);background:transparent;color:var(--ink-primary);font-size:13px;font-weight:600;cursor:pointer;">
-            ${this.t('modal.cancel')}
-          </button>
-          <button id="btnConfirmResetHotkeys" type="button" style="height:36px;padding:0 18px;border-radius:8px;border:none;background:var(--ocean-primary);color:var(--ink-on-ocean);font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
-            ${getIconSvg('restart-linear', { size: 15 })}
-            <span>${this.l('Kembalikan Bawaan', 'Reset Defaults')}</span>
-          </button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-    const previousFocus = document.activeElement as HTMLElement | null;
-
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        closeResetModal();
-        return;
-      }
-      if (ev.key === 'Tab') {
-        const focusables = Array.from(overlay.querySelectorAll<HTMLElement>('button:not([disabled])'));
-        if (focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          if (ev.shiftKey && document.activeElement === first) {
-            ev.preventDefault();
-            last.focus();
-          } else if (!ev.shiftKey && document.activeElement === last) {
-            ev.preventDefault();
-            first.focus();
-          }
-        }
-      }
-    };
-    const closeResetModal = () => {
-      window.removeEventListener('keydown', onKeyDown, { capture: true });
-      overlay.remove();
-      if (previousFocus && document.contains(previousFocus)) {
-        previousFocus.focus();
-      }
-    };
-    overlay._closeModal = closeResetModal;
-    window.addEventListener('keydown', onKeyDown, { capture: true });
-    document.getElementById('btnCancelResetHotkeys')?.focus();
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) closeResetModal();
+    const confirmed = await this.showConfirmModal({
+      title: this.l('Atur Ulang Semua Pintasan?', 'Reset All Shortcuts?'),
+      message: this.l(
+        'Apakah Anda yakin ingin mengembalikan semua pintasan tombol keyboard ke setelan awal bawaan aplikasi?',
+        'Are you sure you want to reset all keyboard shortcuts to application defaults?'
+      ),
+      confirmText: this.l('Kembalikan Bawaan', 'Reset Defaults'),
+      cancelText: this.t('modal.cancel'),
+      isDanger: false,
+      icon: 'restart-linear',
+      confirmIcon: 'restart-linear'
     });
-    document.getElementById('btnCancelResetHotkeys')?.addEventListener('click', closeResetModal);
-    document.getElementById('btnConfirmResetHotkeys')?.addEventListener('click', () => {
-      closeResetModal();
-      this.resetAllHotkeys();
-      this.showToast(this.l('Semua tombol pintas berhasil dikembalikan ke bawaan pabrik.', 'All keyboard shortcuts reset to factory defaults.'));
-      this.renderSettingsView(container);
-    });
+    if (!confirmed) return;
+    this.resetAllHotkeys();
+    this.showToast(this.l('Semua tombol pintas berhasil dikembalikan ke bawaan pabrik.', 'All keyboard shortcuts reset to factory defaults.'));
+    this.renderSettingsView(container);
   });
 
   document.getElementById('btnAboutWebsite')?.addEventListener('click', () => {
@@ -2055,7 +1934,7 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
 
     // Immediately open the full-screen Updater UI when Check for Updates is clicked
     openAppUpdateOverlay({
-      version: '2.6.3',
+      version: '2.7.0',
       releaseNotes: '',
       isEn,
       mode: 'checking'
@@ -2064,7 +1943,7 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
     if (!this.bridge.isWebViewHost) {
       window.setTimeout(() => {
         openAppUpdateOverlay({
-          version: '2.6.3',
+          version: '2.7.0',
           releaseNotes: '',
           isEn,
           mode: 'uptodate'
@@ -2086,7 +1965,7 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
         if (btn) btn.disabled = false;
         // If user already dismissed the checking overlay, do not forcibly pop it back open
         if (!document.getElementById('appUpdateOverlay')?.classList.contains('open')) return;
-        const ver = info?.latestVersion || info?.currentVersion || '2.6.3';
+        const ver = info?.latestVersion || info?.currentVersion || '2.7.0';
         const notes = info?.releaseNotes || '';
         if (info?.isUpdateAvailable && info.downloadUrl) {
           openAppUpdateOverlay({
@@ -2109,7 +1988,7 @@ export function renderSettingsView(this: YomicApp, container: HTMLElement): void
         if (btn) btn.disabled = false;
         if (!document.getElementById('appUpdateOverlay')?.classList.contains('open')) return;
         openAppUpdateOverlay({
-          version: '2.6.3',
+          version: '2.7.0',
           releaseNotes: '',
           isEn,
           mode: 'error'
@@ -2228,7 +2107,7 @@ export function openAppUpdateOverlay(opts: {
   const verEl = document.getElementById('appUpdateVersionText');
   const startBtn = document.getElementById('btnStartAppUpdateNow') as HTMLButtonElement | null;
   const closeBtn = document.getElementById('btnCloseAppUpdateOverlay') as HTMLButtonElement | null;
-  const cleanVer = (opts.version || '2.6.3').replace(/^v/i, '');
+  const cleanVer = (opts.version || '2.7.0').replace(/^v/i, '');
 
   if (barFill) {
     barFill.classList.toggle('indeterminate', mode === 'checking');

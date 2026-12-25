@@ -356,34 +356,61 @@ namespace YomicDesktop.IPC
             try
             {
                 var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                var readerCachePath = Path.Combine(localAppData, "Yomic", "Cache", "Reader");
-                if (!Directory.Exists(readerCachePath)) return;
-                var dirInfo = new DirectoryInfo(readerCachePath);
-                var files = dirInfo.GetFiles("*", SearchOption.AllDirectories)
-                                   .OrderBy(f => f.LastWriteTimeUtc)
-                                   .ToList();
-                long totalBytes = files.Sum(f => f.Length);
-                long maxBytes = (long)maxMb * 1024 * 1024;
-                if (totalBytes > maxBytes)
+                var yomicRoot = Path.Combine(localAppData, "Yomic");
+                PruneDirectoryBySize(Path.Combine(yomicRoot, "Cache", "Reader"), (long)maxMb * 1024 * 1024);
+
+                // Bound covers cache to 250 MB LRU so covers/ never grows unboundedly
+                PruneDirectoryBySize(Path.Combine(yomicRoot, "covers"), 250L * 1024 * 1024);
+
+                // Evict stale extracted CBZ folders (> 7 days or > 250 MB)
+                var cbzDir = Path.Combine(yomicRoot, "Cache", "CbzExtracted");
+                if (Directory.Exists(cbzDir))
                 {
-                    long bytesToDelete = totalBytes - maxBytes;
-                    long deletedBytes = 0;
-                    foreach (var file in files)
+                    var cutoff = DateTime.UtcNow.AddDays(-7);
+                    foreach (var sub in new DirectoryInfo(cbzDir).GetDirectories())
                     {
-                        if (deletedBytes >= bytesToDelete) break;
                         try
                         {
-                            long len = file.Length;
-                            file.Delete();
-                            deletedBytes += len;
+                            if (sub.LastWriteTimeUtc < cutoff)
+                            {
+                                sub.Delete(recursive: true);
+                            }
                         }
                         catch { }
                     }
+                    PruneDirectoryBySize(cbzDir, 250L * 1024 * 1024);
                 }
+
+                InvalidateStorageSizeCache();
             }
             catch (Exception ex)
             {
                 LogService.Warning("Cache", $"Cleanup reader cache error: {ex.Message}");
+            }
+        }
+
+        private static void PruneDirectoryBySize(string path, long maxBytes)
+        {
+            if (!Directory.Exists(path) || maxBytes <= 0) return;
+            var dirInfo = new DirectoryInfo(path);
+            var files = dirInfo.GetFiles("*", SearchOption.AllDirectories)
+                               .OrderBy(f => f.LastWriteTimeUtc)
+                               .ToList();
+            long totalBytes = files.Sum(f => f.Length);
+            if (totalBytes <= maxBytes) return;
+
+            long bytesToDelete = totalBytes - maxBytes;
+            long deletedBytes = 0;
+            foreach (var file in files)
+            {
+                if (deletedBytes >= bytesToDelete) break;
+                try
+                {
+                    long len = file.Length;
+                    file.Delete();
+                    deletedBytes += len;
+                }
+                catch { }
             }
         }
 
@@ -403,8 +430,7 @@ namespace YomicDesktop.IPC
                         }
                     }
                     SourceManager.ClearAllCache();
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
+                    InvalidateStorageSizeCache();
                 });
                 long cacheBust = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var mangaList = await GetLibraryAndHistoryMangaDtosAsync();
@@ -465,9 +491,7 @@ namespace YomicDesktop.IPC
                     ImageProxy.ClearRamCache();
                 });
                 await NetworkService.ResetConnectionsAsync();
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
+                InvalidateStorageSizeCache();
             }
             catch { }
             return new { ok = true, dbSizeText = CalculateStorageSizeText() };
@@ -550,6 +574,17 @@ namespace YomicDesktop.IPC
                 {
                     try { Directory.Delete(cacheDir, true); } catch { }
                 }
+                var legacyPuppeteerDir = Path.Combine(localAppData, "Yomic", "puppeteer");
+                if (Directory.Exists(legacyPuppeteerDir))
+                {
+                    try { Directory.Delete(legacyPuppeteerDir, true); } catch { }
+                }
+                var wvVerifyDir = Path.Combine(localAppData, "YomicV2", "WebView2VerifyData");
+                if (Directory.Exists(wvVerifyDir))
+                {
+                    try { Directory.Delete(wvVerifyDir, true); } catch { }
+                }
+                InvalidateStorageSizeCache();
                 var queueFileV2 = Path.Combine(DownloadPathService.BaseDirectory, "queue_v2.json");
                 if (File.Exists(queueFileV2))
                 {
@@ -739,6 +774,8 @@ namespace YomicDesktop.IPC
                 _mangaLastTotalPagesCache.Clear();
                 using var restoreDb = new MangaDbContext();
                 MangaDbContext.EnsureMangaColumnsExist(restoreDb, forceRecheck: true);
+                await ReconcileDownloadedFlagsAsync();
+                InvalidateStorageSizeCache();
             }
             var bootstrap = await BuildBootstrapAsync();
             return new

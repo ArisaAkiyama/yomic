@@ -31,6 +31,13 @@ export type TranslationKey =
   | 'reader.moreDockLabel'
   | 'reader.moreDockTitle'
   | 'reader.bookmarkChapterLabel'
+  | 'network.offlineTitle'
+  | 'network.offlineDesc'
+  | 'network.refreshBtn'
+  | 'network.checkingBtn'
+  | 'network.secondaryAction'
+  | 'network.restoredToast'
+  | 'network.stillOfflineToast'
   | 'reader.refreshTitle'
   | 'reader.refreshAria'
   | 'reader.fullscreenTitle'
@@ -471,6 +478,13 @@ const ID_DICT: Record<TranslationKey, string> = {
   'reader.moreDockLabel': 'Lain-lain',
   'reader.moreDockTitle': 'Opsi Lainnya',
   'reader.bookmarkChapterLabel': 'Tandai Chapter',
+  'network.offlineTitle': 'Tidak ada koneksi internet',
+  'network.offlineDesc': 'Coba muat ulang. Jika masalah masih ada, periksa koneksi jaringan Anda atau coba lagi nanti.',
+  'network.refreshBtn': 'Segarkan',
+  'network.checkingBtn': 'Memeriksa...',
+  'network.secondaryAction': 'Baca Offline',
+  'network.restoredToast': 'Koneksi internet kembali terhubung.',
+  'network.stillOfflineToast': 'Masih belum ada koneksi internet.',
   'reader.refreshTitle': 'Muat Ulang Halaman',
   'reader.refreshAria': 'Muat Ulang Halaman',
   'reader.fullscreenTitle': 'Layar Penuh (F11)',
@@ -907,6 +921,13 @@ const EN_DICT: Record<TranslationKey, string> = {
   'reader.moreDockLabel': 'More',
   'reader.moreDockTitle': 'More Options',
   'reader.bookmarkChapterLabel': 'Bookmark Chapter',
+  'network.offlineTitle': 'No internet connection',
+  'network.offlineDesc': 'Try refreshing. If the problem persists, check your network connection or try again later.',
+  'network.refreshBtn': 'Refresh',
+  'network.checkingBtn': 'Checking...',
+  'network.secondaryAction': 'Read Offline',
+  'network.restoredToast': 'Internet connection restored.',
+  'network.stillOfflineToast': 'Still no internet connection.',
   'reader.refreshTitle': 'Reload Pages',
   'reader.refreshAria': 'Reload Pages',
   'reader.fullscreenTitle': 'Fullscreen (F11)',

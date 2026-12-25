@@ -5,7 +5,7 @@
 
 #define MyAppName "Yomic"
 #define MyAppPublisher "ArisaAkiyama"
-#define MyAppVersion "2.6.3"
+#define MyAppVersion "2.7.0"
 #ifndef MySourceDir
   #define MySourceDir "..\dist\Yomic_v2"
 #endif
@@ -66,6 +66,22 @@ Type: files; Name: "{app}\Yomic*.dll"
 Type: files; Name: "{app}\Avalonia*.dll"
 Type: files; Name: "{app}\SkiaSharp*.dll"
 Type: files; Name: "{app}\Microsoft.Web.WebView2*.dll"
+Type: files; Name: "{app}\Microsoft.Web.WebView2*.xml"
+Type: files; Name: "{app}\PuppeteerSharp*.dll"
+Type: files; Name: "{app}\WebDriverBiDi*.dll"
+Type: filesandordirs; Name: "{app}\cs"
+Type: filesandordirs; Name: "{app}\de"
+Type: filesandordirs; Name: "{app}\es"
+Type: filesandordirs; Name: "{app}\fr"
+Type: filesandordirs; Name: "{app}\it"
+Type: filesandordirs; Name: "{app}\ja"
+Type: filesandordirs; Name: "{app}\ko"
+Type: filesandordirs; Name: "{app}\pl"
+Type: filesandordirs; Name: "{app}\pt-BR"
+Type: filesandordirs; Name: "{app}\ru"
+Type: filesandordirs; Name: "{app}\tr"
+Type: filesandordirs; Name: "{app}\zh-Hans"
+Type: filesandordirs; Name: "{app}\zh-Hant"
 Type: files; Name: "{app}\*.deps.json"
 Type: files; Name: "{app}\*.runtimeconfig.json"
 Type: files; Name: "{app}\*.pdb"
@@ -200,22 +216,31 @@ end;
 // Automatically stop any running Yomic v1/v2 instance, clean legacy v1 entries, & install WebView2 if missing
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
+  ResultCode, WaitAttempt: Integer;
   BootstrapperPath: String;
 begin
-  // 1. Gracefully request close first so App.OnExit (Puppeteer 2s + WAL/log flush) completes cleanly before force close;
-  //    skip the 2.5s grace wait when Yomic.exe is not running (ResultCode <> 0, e.g. 128 on fresh installs).
+  // 1. Gracefully request close first and poll up to ~8s so SQLite WAL checkpoint & log flush complete cleanly before force close
   if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
   begin
-    Sleep(2500);
+    for WaitAttempt := 1 to 16 do
+    begin
+      Sleep(500);
+      if (not Exec(ExpandConstant('{sys}\tasklist.exe'), '/FI "IMAGENAME eq {#MyAppExeName}" /NH', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) then
+        Break;
+      if not Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+        Break;
+    end;
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Yomic.Desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   // 2. Remove legacy Yomic v1 registry/uninstaller entries if present under another AppId
   UninstallLegacyYomicInRoot(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall');
-  UninstallLegacyYomicInRoot(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall');
-  UninstallLegacyYomicInRoot(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall');
+  if IsAdminInstallMode() then
+  begin
+    UninstallLegacyYomicInRoot(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall');
+    UninstallLegacyYomicInRoot(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall');
+  end;
 
   // Clean up legacy startup entry name if v1 used "Yomic Desktop"
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Yomic Desktop');
@@ -230,9 +255,14 @@ begin
       try
         DownloadPage.Download;
         BootstrapperPath := ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe');
-        Exec(BootstrapperPath, '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        if (not Exec(BootstrapperPath, '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+        begin
+          if not WizardSilent() then
+            MsgBox('Microsoft Edge WebView2 Runtime could not be installed automatically. Yomic requires WebView2 Runtime to run; please install it from Microsoft if Yomic fails to launch.', mbInformation, MB_OK);
+        end;
       except
-        // Continue installation even if offline
+        if not WizardSilent() then
+          MsgBox('Could not download Microsoft Edge WebView2 Runtime (offline or blocked). Yomic requires WebView2 Runtime to run.', mbInformation, MB_OK);
       end;
     finally
       DownloadPage.Hide;

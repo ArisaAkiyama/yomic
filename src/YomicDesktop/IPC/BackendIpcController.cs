@@ -126,7 +126,7 @@ namespace YomicDesktop.IPC
             LibraryService = new LibraryService();
             DownloadService = new DownloadService(SourceManager, LibraryService, NetworkService, SettingsService);
             BackupService = new BackupService();
-            MalService = new MyAnimeListService(SettingsService);
+            MalService = new MyAnimeListService(SettingsService, NetworkService);
             AnnouncementService = new AnnouncementService(SettingsService, NetworkService);
             UpdateService = new UpdateService();
             ImageProxy = new WebResourceImageProxy(_dispatcher, NetworkService, SourceManager, SettingsService);
@@ -187,12 +187,14 @@ namespace YomicDesktop.IPC
             DownloadService.ProgressChanged += OnDownloadProgressChanged;
             DownloadService.StatusChanged += OnDownloadStatusChanged;
             DownloadService.QueueChanged += OnDownloadQueueChanged;
+            NetworkService.StatusChanged += OnNetworkStatusChanged;
             _ = Task.Run(async () =>
             {
                 try
                 {
                     await SourceManager.EnsureExtensionsLoadedAsync();
                     await SourceIdMigrationService.RunIfNeededAsync(SourceManager);
+                    await ReconcileDownloadedFlagsAsync();
                     var updatedExts = await ExtensionRepoService.AutoUpdateInstalledExtensionsAsync();
                     if (updatedExts > 0)
                     {
@@ -253,6 +255,31 @@ namespace YomicDesktop.IPC
         private void OnDownloadQueueChanged(object? sender, DownloadRequest req)
         {
             PushEvent("event:downloads-updated", GetDownloadsQueueList());
+        }
+
+        private void OnNetworkStatusChanged(object? sender, bool isOnline)
+        {
+            PushEvent("event:network-status", new
+            {
+                isOnline,
+                isOfflineMode = SettingsService.IsOfflineMode,
+                pingMs = NetworkService.CurrentPingMs,
+                signalLevel = NetworkService.SignalLevel
+            });
+        }
+
+        private async Task<object> HandleCheckNetworkAsync()
+        {
+            bool isOnline = await NetworkService.CheckConnectivityAsync(forceProbe: true);
+            var payload = new
+            {
+                isOnline,
+                isOfflineMode = SettingsService.IsOfflineMode,
+                pingMs = NetworkService.CurrentPingMs,
+                signalLevel = NetworkService.SignalLevel
+            };
+            PushEvent("event:network-status", payload);
+            return payload;
         }
 
         public Task<bool> TryHandleMessageAsync(string rawJson)
@@ -350,6 +377,8 @@ namespace YomicDesktop.IPC
                 "downloads:pause-all" => HandlePauseAllDownloads(),
                 "downloads:resume-all" => HandleResumeAllDownloads(),
                 "downloads:cancel" => await HandleCancelDownloadAsync(payload),
+                "downloads:retry" => HandleRetryDownload(GetString(payload, "id")),
+                "downloads:retry-all" => HandleRetryAllDownloads(),
                 "downloads:clear-completed" => HandleClearCompletedDownloads(),
                 "downloads:delete-chapter" => await HandleDeleteChapterDownloadAsync(payload),
                 "downloads:delete-manga" => await HandleDeleteMangaDownloadsAsync(GetString(payload, "mangaId")),
@@ -373,6 +402,7 @@ namespace YomicDesktop.IPC
                 "app:check-update" => await HandleCheckAppUpdateAsync(),
                 "app:install-update" => await HandleInstallAppUpdateAsync(GetString(payload, "downloadUrl")),
                 "feedback:submit" => await HandleSubmitFeedbackAsync(payload),
+                "network:check" => await HandleCheckNetworkAsync(),
                 _ => null
             };
         }
@@ -476,6 +506,7 @@ namespace YomicDesktop.IPC
             SafeDispose(() => AnnouncementService.Dispose());
             SafeDispose(() => UpdateService.Dispose());
             SafeDispose(() => SourceStatusService.Dispose());
+            SafeDispose(() => NetworkService.StatusChanged -= OnNetworkStatusChanged);
             SafeDispose(() => NetworkService.Dispose());
             SafeDispose(() => LogService.CloseAndFlush());
         }

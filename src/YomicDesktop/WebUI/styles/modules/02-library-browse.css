@@ -1831,9 +1831,9 @@ body.dark-mode .v1-lib-action-btn.shield:hover {
 
 
 .v1-back-circle-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
   background: transparent;
   border: none;
   display: inline-flex;
@@ -1841,11 +1841,15 @@ body.dark-mode .v1-lib-action-btn.shield:hover {
   justify-content: center;
   color: var(--ink-primary);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
 }
 
 .v1-back-circle-btn:hover {
   background: var(--bg-surface-elevated);
+}
+
+.v1-back-circle-btn:active {
+  transform: scale(0.92);
 }
 
 .v1-source-search-expanded {
